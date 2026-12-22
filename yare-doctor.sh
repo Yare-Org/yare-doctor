@@ -355,6 +355,8 @@ scan() {
     if (e ~ /\/claude\/versions\/[0-9]/) return "claude"
     if (e ~ /\/cursor-agent\/versions\//) return "cursor-agent"
     if (e ~ /\/\.opencode\/bin\//) return "opencode"
+    if (e ~ /\/antigravity-cli\/[^\/]+\/antigravity$/) return "antigravity"   # what Homebrew installs
+    if (e ~ /\/octofriend-[^\/]+\/octo$/) return "octofriend"
     if (e ~ /\/\.hermes\/hermes-agent\//) return "hermes"
     return ""
   }
@@ -420,6 +422,8 @@ scan() {
     # what the Antigravity app talks to: agy --hub now, language_server in older versions (Windsurf has one of those too)
     if (a == "" && b ~ /^language_server/ && low ~ / --app_data_dir[ =]antigravity/) a = "antigravity"
     if (a == "" && b == "agent" && low ~ /\/cursor-agent\/versions\//) a = "cursor-agent"   # the newer name of the Cursor CLI
+    if (a == "" && low ~ /^snow cli - /) a = "snow-ai"   # it renames itself
+    if (a == "" && low ~ /^nanobot-(agent|gateway)( |$)/) return (low ~ /^nanobot-agent/) ? "nanobot" : svcmark("nanobot")
     if (a == "" && low ~ /\/nanoclaw\/dist\/index\.js/) return svcmark("nanoclaw")
     if (a == "") return ""
     if (a == "openclaw-gateway") return svcmark("openclaw")
@@ -520,6 +524,8 @@ scan() {
   {
     cmd = ""
     for (i = 8; i <= NF; i++) cmd = cmd (i > 8 ? " " : "") $i
+    # python.org and Homebrew run Python from an app bundle; it is still plain Python, not a desktop app
+    i = index(cmd, "/Python.app/Contents/MacOS/Python"); if (i && !index(substr(cmd, 1, i), " ")) cmd = substr(cmd, 1, i) "python" substr(cmd, i + 33)
     low = tolower(cmd)
     split(low, ft, " "); fb = base(ft[1])
     pid = $1; P[pid] = $2; ST[pid] = $3; PC[pid] = $4 + 0; R[pid] = $5;
@@ -1794,6 +1800,16 @@ EOF
   det opencode      'opencode'
   det opencode      'bunx opencode-ai'
   det cursor-agent  'cursor-agent --print'
+  # seen when the published tools were started on real machines
+  det antigravity   '/opt/homebrew/Caskroom/antigravity-cli/1.5.30,6546581994995712/antigravity'
+  det octofriend    '/Users/me/lib/node_modules/octofriend/node_modules/@syntheticlab/octofriend-darwin-arm64/octo'
+  det snow-ai       'Snow CLI - SNOW AI CLI'
+  det nanobot       'nanobot-agent'
+  det -             'nanobot-gateway'
+  det kimi          'kimi-code'
+  det aider         '/Library/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python /Users/me/.local/bin/aider'
+  det gptme         '/opt/homebrew/Cellar/python@3.13/3.13.9/Frameworks/Python.framework/Versions/3.13/Resources/Python.app/Contents/MacOS/Python -m gptme'
+  det -             '/Library/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python /Users/me/pi.py'
   # the table of agents (AGENT_BINS, AGENT_PKGS ...); scripts/doctor-tests/matrix.py goes through all of them
   det pi            'pi --model x'
   det pi            'node /Users/me/.nvm/versions/node/v22.1.0/lib/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js'

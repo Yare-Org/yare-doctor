@@ -1,7 +1,7 @@
 # Generated detection test: every agent x every way of launching it, plus things that merely mention an agent.
-# Usage: python3 scripts/doctor-tests/matrix.py scripts/yare-doctor.sh
+# Usage: python3 tests/matrix.py yare-doctor.sh
 import subprocess, json, sys, tempfile, os
-script = sys.argv[1] if len(sys.argv) > 1 else 'scripts/yare-doctor.sh'
+script = sys.argv[1] if len(sys.argv) > 1 else 'yare-doctor.sh'
 tmp = tempfile.mkdtemp()
 # agent -> (binary names, npm/pypi package path fragment used in node_modules or site-packages, extra real shapes)
 A = {
