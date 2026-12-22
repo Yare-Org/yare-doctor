@@ -170,7 +170,7 @@ sub git { # git, asked quietly: no locks, no hooks, no file watcher
 sub where {
   my ($cwd, $c) = @_;
   my $dir = $cwd;
-  while (($c // '') =~ /(?:^|&&)\s*cd\s+("[^"\$`]+"|'[^']+'|[^\s"'&|;\$`~]+)/g) { (my $d = $1) =~ s/^["']|["']$//g; $dir = $d =~ m{^(?:/|[A-Za-z]:)} ? $d : "$dir/$d" }
+  while (($c // '') =~ /(?:^|&&)\s*cd\s+("[^"\$`]+"|'[^']+'|(?!~)[^\s"'&|;\$`]+)/g) { (my $d = $1) =~ s/^["']|["']$//g; $dir = $d =~ m{^(?:/|[A-Za-z]:)} ? $d : "$dir/$d" }
   return $dir;
 }
 sub repo_of { # without starting git: this runs for every command

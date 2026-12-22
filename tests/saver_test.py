@@ -357,7 +357,7 @@ check('a failure counts within the same turn', used())
 ran(ok=False); time.sleep(1.1); prompt('I started the database')
 check('... but not after you wrote something', not used())
 check('nothing you write is kept', 'database' not in ''.join(f.read_text(errors='replace') for f in data.rglob('*') if f.is_file() and 'logs' not in f.parts))
-other = tmp / 'other'; other.mkdir(); subprocess.run(['git', 'init', '-q', other], check=True); (other / 'b.txt').write_text('1')
+other = tmp / 'OTHER~1'; other.mkdir(); subprocess.run(['git', 'init', '-q', other], check=True); (other / 'b.txt').write_text('1')
 subprocess.run(['git', '-C', other, '-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'x', '--allow-empty'], check=True)
 there = f'cd {other.as_posix()} && npm run test:q'
 before(there, session='q'); after(there, 'fine\n', session='q')
