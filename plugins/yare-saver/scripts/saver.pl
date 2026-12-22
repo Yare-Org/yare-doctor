@@ -137,7 +137,7 @@ sub key { require Digest::MD5; return Digest::MD5::md5_hex(join "\0", map { my $
 # ---- shorten ----
 
 sub shorten { # the warnings and errors, then the ending
-  my ($text) = @_;
+  my ($text, $passed) = @_;
   $text =~ s/\e\[[0-9;?]*[A-Za-z]//g;
   $text =~ s/\r\n/\n/g;
   $text =~ s/[^\n]*\r(?!\n)//g;                 # progress bars redraw one line
@@ -147,7 +147,9 @@ sub shorten { # the warnings and errors, then the ending
   my $from = $n > 20 ? $n - 20 : 0;
   my (@keep, %seen, $more);
   for my $i (0 .. $from - 1) {
-    next unless $l[$i] =~ /\b(?:warn(?:ing)?s?|errors?|fail\w*|deprecated|vulnerab\w+|skipped|panic|exception)\b/i;
+    # in tests that passed, "error" and "fail" are only names of tests, such as "should handle errors"
+    next unless $l[$i] =~ ($passed ? qr/\b(?:warn(?:ing)?s?|deprecated|deprecation|vulnerab\w+|skipped)\b/i : qr/\b(?:warn(?:ing)?s?|errors?|fail\w*|deprecated|vulnerab\w+|skipped|panic|exception)\b/i);
+    next if $l[$i] =~ /^\s*(?:[\x{2713}\x{2714}\x{221a}]|ok\b|PASS\b|--- PASS)/;
     (my $k = $l[$i]) =~ s/\d+/0/g;
     next if $seen{$k}++;
     if (@keep < 25) { push @keep, $l[$i] } else { $more++ }
@@ -307,7 +309,7 @@ sub after {
   }
 
   my $dull = is_dull($c);
-  ($lines, $short) = shorten($all) if $dull || is_check($c);
+  ($lines, $short) = shorten($all, is_check($c)) if $dull || is_check($c);
   if ($dull && on('shorten') && length $all > $MIN && length($all) - length($short) > $MIN / 2) {
     my $log = folder("$data/logs") . '/' . time . "-$$.log";
     my $raw = $all;
