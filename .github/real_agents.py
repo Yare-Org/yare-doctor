@@ -62,6 +62,7 @@ hermes|hermes-agent|hermes'''
 part = int(sys.argv[1]); home = tempfile.mkdtemp()
 todo = [('npm', *l.split('|')) for l in NPM.split('\n')] + [('py', *l.split('|')) for l in PY.split('\n')]
 todo = [x for i, x in enumerate(todo) if i % 4 == part]
+if part == 0 and sys.platform == 'darwin': todo.append(('brew', 'antigravity', 'antigravity-cli', 'agy'))
 subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', '--break-system-packages', '--user', 'uv'], check=False)
 uv = subprocess.run([sys.executable, '-c', 'import uv; print(uv.find_uv_bin())'], capture_output=True, text=True).stdout.strip()
 env = {k: v for k, v in os.environ.items() if not k.startswith(('GITHUB_', 'ACTIONS_', 'RUNNER_'))} | {'TERM': 'xterm-256color'}
@@ -69,6 +70,7 @@ env.pop('CI', None)
 def install(x):
     kind, label, pkg, cmd = x; d = f'{home}/{label}-{pkg.replace("/", "_")}'
     try:
+        if kind == 'brew': subprocess.run(['brew', 'install', '--cask', pkg], capture_output=True, timeout=240); return '/opt/homebrew/bin/agy' if os.path.exists('/opt/homebrew/bin/agy') else None
         if kind == 'npm': r = subprocess.run(['npm', 'install', '-g', '--silent', '--prefix', d, pkg], capture_output=True, text=True, timeout=240, env=env)
         else: r = subprocess.run([uv, 'tool', 'install', '-q', '--python', '3.12', pkg], capture_output=True, text=True, timeout=240, env=env | {'UV_TOOL_DIR': d + '/tools', 'UV_TOOL_BIN_DIR': d + '/bin'})
     except subprocess.TimeoutExpired: return None
@@ -95,10 +97,11 @@ for (kind, label, pkg, cmd), b in zip(todo, bins):
     got = None; shape = ''
     for _ in range(5):
         time.sleep(1.5)
-        if os.waitpid(pid, os.WNOHANG)[0]: got = got or 'exited by itself'; break
+        if os.waitpid(pid, os.WNOHANG)[0]: got = 'exited by itself'; break
         t = ps(); kids = [p for p in t if p == pid or t[p][0] == pid]; shape = ' // '.join(t[p][1][:170] for p in kids) or shape
         d = json.loads(subprocess.run(['/bin/bash', 'yare-doctor.sh', 'json'], capture_output=True, text=True).stdout)
         seen = [s['label'].split('#')[0] for s in d['sessions']]; svc = [s['agent'] for s in d.get('services', [])]
+        if os.waitpid(pid, os.WNOHANG)[0]: got = 'exited by itself'; break
         got = 'SEEN' if seen == [label] else f'MISSED seen={seen} services={svc}'
         if got == 'SEEN': break
     res.append((label, pkg, got, shape))
