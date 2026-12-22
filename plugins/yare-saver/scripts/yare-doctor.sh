@@ -270,6 +270,22 @@ BUILDLIB='
     return 0
   }
 '
+# ---- the coding agents this script knows ----
+# To add one: put "program=name" in AGENT_BINS, and the npm package it ships in (if any) in AGENT_PKGS.
+#   AGENT_BINS   the program itself is called this, whatever starts it
+#   AGENT_BINJS  the name also belongs to something else (coder, snow, Windows' own cmd), so it counts only as a file in a
+#                bin folder that node (n) or python (p) runs
+#   AGENT_PKGS   a package folder in the path of the script that node or bun runs
+#   AGENT_ONLY   counts only with one of these subcommands, because the program does other things too
+AGENT_BINS="claude=claude codex=codex gemini=gemini opencode=opencode aider=aider cursor-agent=cursor-agent amp=amp goose=goose crush=crush droid=droid qwen=qwen kiro-cli=kiro-cli copilot=copilot hermes=hermes auggie=auggie cline=cline plandex=plandex openhands=openhands kimi=kimi devin=devin kilo=kilo cn=continue grok=grok junie=junie jules=jules agy=antigravity"
+AGENT_BINS="$AGENT_BINS pi=pi omp=oh-my-pi vibe=mistral-vibe rovodev=rovo-dev atlassian_cli_rovodev=rovo-dev acli=rovo-dev q=amazon-q qchat=amazon-q oz=warp-oz qodercli=qoder codebuddy=codebuddy iflow=iflow letta=letta forge=forge mimo=mimo codewhale=codewhale reasonix=reasonix vtcode=vtcode freebuff=freebuff codebuff=codebuff nanocoder=nanocoder kode=kode commandcode=command-code autohand=autohand deepagents=deepagents dcode=deepagents neovate=neovate dirac=dirac tura=tura qodo=qodo gsd=gsd octofriend=octofriend trae-cli=trae cody=cody gptme=gptme ra-aid=ra-aid fast-agent=fast-agent mini-swe-agent=mini-swe-agent strix=strix"
+AGENT_BINS="$AGENT_BINS openclaw=openclaw nanobot=nanobot zeroclaw=zeroclaw picoclaw=picoclaw"
+AGENT_ALIAS="claude-code=claude claude-agent-acp=claude claude-code-acp=claude codex-cli=codex codex-acp=codex gemini-cli=gemini qwen-code=qwen kiro=kiro-cli kilocode=kilo antigravity-cli=antigravity kimi-cli=kimi kimi-code=kimi pi-acp=pi qchat-cli=amazon-q cbc=codebuddy codebuddy-code=codebuddy codew=codewhale deepseek-tui=codewhale kode-acp=kode cmdc=command-code command-code=command-code autohand-code=autohand deepagents-cli=deepagents deepagents-code=deepagents gsd-cli=gsd gptme-acp=gptme openhands-acp=openhands fast-agent-acp=fast-agent openclaw-tui=openclaw-tui openclaw-agent=openclaw-tui openclaw-gateway=openclaw-gateway clawdbot=openclaw moltbot=openclaw"
+AGENT_BINJS="coder=every-code:n cmd=command-code:n duo=gitlab-duo:n snow=snow-ai:n nova=nova:n blackbox=blackbox:n qoder=qoder:n kd=kode:n kwa=kode:n octo=octofriend:n mini=mini-swe-agent:p interpreter=open-interpreter:p"
+AGENT_PKGS="@oh-my-pi/pi-coding-agent=oh-my-pi @earendil-works/pi-coding-agent=pi @mariozechner/pi-coding-agent=pi pi-acp=pi @ampcode/cli=amp @moonshot-ai/kimi-code=kimi @factory/cli=droid @xai-official/grok=grok @vibe-kit/grok-cli=grok @jetbrains/junie=junie @jetbrains/junie-cli=junie @google/jules=jules @letta-ai/letta-code=letta @nanocollective/nanocoder=nanocoder forgecode=forge @antinomyhq/forge=forge @just-every/code=every-code command-code=command-code @shareai-lab/kode=kode @blackbox_ai/blackbox-cli=blackbox deepagents-cli=deepagents @neovate/code=neovate snow-ai=snow-ai @gitlab/duo-cli=gitlab-duo dirac-cli=dirac @compass-ai/nova=nova @tencent-ai/codebuddy-code=codebuddy @iflow-ai/iflow-cli=iflow @qoder-ai/qodercli=qoder codebuff=codebuff freebuff=freebuff @mimo-ai/cli=mimo reasonix=reasonix codewhale=codewhale tura-ai=tura vtcode=vtcode @qodo/command=qodo autohand-cli=autohand gsd-pi=gsd @opengsd/gsd-pi=gsd octofriend=octofriend @sourcegraph/cody=cody openclaw=openclaw @agentclientprotocol/claude-agent-acp=claude @zed-industries/claude-agent-acp=claude @zed-industries/claude-code-acp=claude @zed-industries/codex-acp=codex cline=cline"
+AGENT_ONLY="goose=session,run,web,acp amazon-q=chat warp-oz=agent rovo-dev=run,serve,acp,rovodev openclaw=tui,agent,chat,terminal,acp nanobot=agent zeroclaw=agent picoclaw=agent cody=chat"
+# every name above once, for the lists people see
+agent_labels() { printf '%s\n' $AGENT_BINS $AGENT_BINJS | sed 's/^[^=]*=//; s/:.*//' | awk '!s[$0]++'; }
 SAMPLE_GAP=0.7; INSTANT=1
 if [ -n "$FROM_FILE" ]; then INSTANT=0; fi   # a saved list has no second sample: use the CPU figures in it
 now() { if [ -n "${EPOCHREALTIME:-}" ]; then echo "${EPOCHREALTIME/,/.}"; return; fi; perl -MTime::HiRes=time -e 'printf "%.3f", time' 2>/dev/null || date +%s; }
@@ -284,7 +300,9 @@ scan() {
   t1=$(now); second=$(procs)
   if (( INSTANT )) && [ -n "$first" ]; then dt=$(awk -v a="$t0" -v b="$t1" -v g="$SAMPLE_GAP" 'BEGIN { d = b - a; if (d < 0.3) d = g; printf "%.3f", d }')
   elif (( INSTANT )); then dt=$(echo "$second" | awk '$1 == "@dt" { print $2; exit }'); fi   # Windows takes both readings itself
-  { if [ -n "$first" ]; then printf '%s\n' "$first" | awk '{ print "T0 " $1 " " $2 }'; fi; printf '%s\n' "$second"; } | awk -v EXTRA="$(printf ',%s,' "${YARE_DOCTOR_AGENTS:-}" | tr 'A-Z ' 'a-z,' | tr -cd 'a-z0-9._,-' | tr -s ',')" -v dt="${dt:-0}" -v SELF="$self" -v OS="$OS" -v TREE="${WANT_TREE:-0}" "$BUILDLIB"'
+  { if [ -n "$first" ]; then printf '%s\n' "$first" | awk '{ print "T0 " $1 " " $2 }'; fi; printf '%s\n' "$second"; } | awk -v EXTRA="$(printf ',%s,' "${YARE_DOCTOR_AGENTS:-}" | tr 'A-Z ' 'a-z,' | tr -cd 'a-z0-9._,-' | tr -s ',')" -v dt="${dt:-0}" -v SELF="$self" -v OS="$OS" -v TREE="${WANT_TREE:-0}" -v ABIN="$AGENT_BINS $AGENT_ALIAS" -v ABINJS="$AGENT_BINJS" -v APKG="$AGENT_PKGS" -v AONLY="$AGENT_ONLY" "$BUILDLIB"'
+  function pairs(s, arr,   m, x, i, j) { m = split(s, x, " "); for (i = 1; i <= m; i++) { j = index(x[i], "="); arr[substr(x[i], 1, j - 1)] = substr(x[i], j + 1) } }
+  BEGIN { OLDER = "^(claude|codex|gemini|opencode|aider|cursor-agent|amp|goose|crush|droid|qwen|kiro-cli|copilot|hermes|auggie|cline|plandex|openhands|kimi|devin|kilo|grok|junie|jules|antigravity)$"; pairs(ABIN, ABN); pairs(ABINJS, ABJ); pairs(APKG, APK); pairs(AONLY, AON) }
   function etsecs(t,   d, x, p, n) {
     d = 0
     if (index(t, "-")) { split(t, x, "-"); d = x[1]; t = x[2] }
@@ -312,17 +330,9 @@ scan() {
   # session (--version, login, mcp, update ...) are ignored. See --rules for the full list.
   function canon(b) {
     if (EXTRA != "" && index(EXTRA, "," b ",")) return b
-    if (b == "claude" || b == "claude-code") return "claude"
-    if (b == "codex" || b == "codex-cli") return "codex"
-    if (b == "gemini" || b == "gemini-cli") return "gemini"
-    if (b == "qwen" || b == "qwen-code") return "qwen"
-    if (b == "kiro" || b == "kiro-cli") return "kiro-cli"
-    if (b == "kilo" || b == "kilocode") return "kilo"
-    if (b == "agy" || b == "antigravity-cli") return "antigravity"
-    if (b == "opencode" || b == "aider" || b == "cursor-agent" || b == "amp" || b == "goose" || b == "crush" || b == "droid" || b == "copilot" || b == "hermes" || b == "auggie" || b == "cline" || b == "plandex" || b == "openhands" || b == "kimi" || b == "devin" || b == "grok" || b == "junie" || b == "jules") return b
-    return ""
+    return (b in ABN) ? ABN[b] : ""
   }
-  function pkgagent(low) {
+  function pkgagent(low,   p) {
     if (low ~ /@anthropic-ai\/claude-(code|agent-sdk)|\/claude-code\//) return "claude"
     if (low ~ /@openai\/codex|\/codex\/bin\//) return "codex"
     if (low ~ /@google\/gemini-cli/) return "gemini"
@@ -335,6 +345,9 @@ scan() {
     if (low ~ /@continuedev\/cli|node_modules\/\.bin\/cn( |$)|\/\.continue\//) return "continue"
     if (low ~ /@kilocode\/cli/) return "kilo"
     if (low ~ /\.hermes\/hermes-agent|hermes_cli/) return "hermes"
+    # a scoped package can sit anywhere; a plain name must be in node_modules (or be the package npx was given), because a
+    # project folder can have the same name
+    for (p in APK) if (low == p || index(low, "/node_modules/" p "/") || (substr(p, 1, 1) == "@" && index("/" low "/", "/" p "/"))) return APK[p]
     return ""
   }
   # agents started by their full install path (argv[0] is a version folder or an install directory, not the word "claude")
@@ -396,18 +409,31 @@ scan() {
       tok = t[k]; sub(/@[^\/@]*$/, "", tok)
       if (t[k - 1] == "-m") sub(/\..*/, "", tok)
       a = canon(stripext(base(tok)))
+      # a script of your own can share a short name (python pi.py), so with an ending it has to be a file in a bin folder
+      if (a != "" && a !~ OLDER && stripext(base(tok)) != base(tok) && tok !~ /\/bin\//) a = ""
       if (a == "") a = pkgagent(tok)
+      if (a == "" && tok ~ /\/bin\/[^\/]+$/ && (stripext(base(tok)) in ABJ)) {
+        split(ABJ[stripext(base(tok))], bp, ":")
+        if ((bp[2] == "p") == (b ~ /^(python|uv)/)) a = bp[1]
+      }
     } else { a = canon(stripext(b)); k = 1; if (a == "") a = exeagent(exe0(low)) }
     # what the Antigravity app talks to: agy --hub now, language_server in older versions (Windsurf has one of those too)
     if (a == "" && b ~ /^language_server/ && low ~ / --app_data_dir[ =]antigravity/) a = "antigravity"
+    if (a == "" && b == "agent" && low ~ /\/cursor-agent\/versions\//) a = "cursor-agent"   # the newer name of the Cursor CLI
+    if (a == "" && low ~ /\/nanoclaw\/dist\/index\.js/) return svcmark("nanoclaw")
     if (a == "") return ""
+    if (a == "openclaw-gateway") return svcmark("openclaw")
+    if (a == "openclaw-tui") return "openclaw"
     if (daemonargs(low)) return svcmark(a)
     w = t[k + 1]
     if (nonsession(w)) return ""
     if (servicecmd(w)) return svcmark(a)
     if (a == "antigravity" && w ~ /^(changelog|models|agents|agentview|usage|conversations)$/) return ""
     if (a == "antigravity" && w ~ /^(server|remote-control)$/) return svcmark(a)
-    if (a == "goose" && w !~ /^(session|run|web|acp)$/) return ""
+    if (a == "letta" && w == "server") return svcmark(a)
+    if (a == "forge" && w != "" && substr(w, 1, 1) != "-" && b == "forge") return ""   # Foundry has a forge too: it always gets a subcommand
+    if (b == "acli" && w != "rovodev") return ""
+    if (a in AON && b !~ /^atlassian_cli/ && index("," AON[a] ",", "," w ",") == 0) return ""
     if (a == "hermes" && low !~ /hermes-agent|\.hermes\/|hermes_cli/) return ""
     return a
   }
@@ -562,7 +588,7 @@ scan() {
     for (pid in n) {
       if (ROOT[pid] != "" || (pid in HELP) || (pid in SV)) continue
       low = LOW[pid]
-      if (low ~ /--output-format[ =]stream-json|--dangerously-skip-permissions|--mcp-config|--allowedtools/) { SVCNAME = ""; if (agentname(low) == "" && SVCNAME == "") UNK[pid] = 1; continue }
+      if (low ~ /--output-format[ =]stream-json|--dangerously-skip-permissions|--mcp-config|--allowedtools|--(experimental-)?acp( |$)|^[^ ]+ acp( |$)|^[^ ]+-acp( |$)/) { SVCNAME = ""; if (agentname(low) == "" && SVCNAME == "") UNK[pid] = 1; continue }
       if (!(low ~ /(^|[ \/@._-])mcp([ \/@._-]|$)|modelcontextprotocol|playwright-mcp/)) continue
       q = P[pid]
       for (s = 0; s < 12 && (q in n); s++) {
@@ -1768,6 +1794,23 @@ EOF
   det opencode      'opencode'
   det opencode      'bunx opencode-ai'
   det cursor-agent  'cursor-agent --print'
+  # the table of agents (AGENT_BINS, AGENT_PKGS ...); scripts/doctor-tests/matrix.py goes through all of them
+  det pi            'pi --model x'
+  det pi            'node /Users/me/.nvm/versions/node/v22.1.0/lib/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js'
+  det mistral-vibe  '/Users/me/.local/share/uv/tools/mistral-vibe/bin/python /Users/me/.local/bin/vibe'
+  det claude        'node /Users/me/lib/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js'
+  det cursor-agent  '/Users/me/.local/bin/agent --use-system-ca /Users/me/.local/share/cursor-agent/versions/2026.05.20-2b5dd59/index.js'
+  det forge         'forge'
+  det -             'forge build'
+  det amazon-q      'q chat'
+  det -             'q login'
+  det every-code    'node /opt/homebrew/bin/coder'
+  det -             'coder ssh dev'
+  det -             'cmd.exe /c dir'
+  det openclaw      'openclaw tui'
+  det -             'openclaw-gateway'
+  det -             'python3 pi.py'
+  det -             'node /Users/me/projects/openclaw/server.js'
   det antigravity   'agy'
   det antigravity   '/Users/me/.local/bin/agy --continue'
   det antigravity   'agy -p fix the failing test'
@@ -1958,6 +2001,10 @@ EOF3
 100 1 S 0.0 9000 02:00:00 00:01.00 /opt/newagent2/bin/newagent2 --output-format stream-json --verbose
 EOF3
 )" "newagent2 "
+  chk "an unknown agent that an editor talks to is listed" "$(unk <<'EOF3'
+100 1 S 0.0 9000 02:00:00 00:01.00 /opt/newagent3/bin/newagent3 --acp
+EOF3
+)" "newagent3 "
   chk "MCP servers under a desktop app are not an unknown agent" "$(unk <<'EOF3'
 100 1 S 0.0 9000 02:00:00 00:01.00 /Applications/Some Editor.app/Contents/MacOS/Some Editor
 101 100 S 0.0 9000 02:00:00 00:01.00 node /x/some-mcp-server
@@ -2294,10 +2341,12 @@ vibe() {
 capture_mode() {
   # Every command line is kept in shape (so --from FILE detects the same sessions) but anything that could be private is masked:
   # words that are not a known agent, subcommand or ordinary system folder become <arg> or _, and flag values are dropped.
-  procs | awk '$1 ~ /^[0-9]+$/' | awk -v home="$HOME" '
+  procs | awk '$1 ~ /^[0-9]+$/' | awk -v home="$HOME" -v AG="$AGENT_BINS $AGENT_ALIAS $AGENT_BINJS" -v PK="$AGENT_PKGS" '
+  BEGIN { NAME["nanoclaw"] = 1; m = split(AG, x, " "); for (i = 1; i <= m; i++) { sub(/=.*/, "", x[i]); NAME[x[i]] = 1 }
+          m = split(PK, x, " "); for (i = 1; i <= m; i++) { sub(/=.*/, "", x[i]); c = split(x[i], y, "/"); for (j = 1; j <= c; j++) NAME[y[j]] = 1 } }
   function safeseg(s,   l) {
     sub(/@[^\/@]*$/, "", s); l = tolower(s)
-    if (s == "" || s == "~" || s == "." || s == "..") return 1
+    if (s == "" || s == "~" || s == "." || s == ".." || (l in NAME)) return 1
     if (l ~ /^v?[0-9]+(\.[0-9a-z]+)+(-[a-z0-9.]+)?$/) return 1
     if (l ~ /\.app$/) return 1
     if (l ~ /^(usr|local|bin|sbin|lib|lib64|libexec|opt|homebrew|cellar|node_modules|applications|library|system|private|var|tmp|share|versions|releases|dist|contents|macos|resources|frameworks|venv|site-packages|node|nodejs|npm|npx|bun|uv|tools|packages|plugins|cache|vendor|current|latest|stable|extensions|helpers|helper|app|build|index|cli|main|bin\.js|index\.js|cli\.js|main\.js|cli\.mjs|index\.mjs|aarch64-apple-darwin|x86_64-apple-darwin|python[0-9.]*|application|support|nvm|asdf|pyenv|volta|fnm|deno|cargo|mise|n|pnpm|yarn)$/) return 1
@@ -2307,7 +2356,7 @@ capture_mode() {
     return 0
   }
   function known(w,   l) {
-    l = tolower(w)
+    l = tolower(w); if (l in NAME) return 1
     return (l ~ /^(claude|codex|gemini|opencode|aider|cursor-agent|amp|goose|crush|droid|qwen|kiro|kiro-cli|copilot|hermes|auggie|cline|plandex|openhands|kimi|devin|grok|junie|jules|agy|antigravity|kilo|kilocode|continue|claude-code|codex-cli|gemini-cli|qwen-code|opencode-ai|aider-chat|kimi-cli|cn|login|logout|update|upgrade|doctor|config|completion|install|uninstall|setup-token|migrate-installer|auth|plugin|plugins|mcp|version|help|session|run|web|acp|serve|app-server|daemon|pid-update-loop|exec|x|dlx|tool|resume|chat|tui|listen|stdio|start|build|test|dev|watch|install|add|remove|npm|node|bun|deno|python|python3)$/)
   }
   function sw(w,   n, p, i, o) {
@@ -2556,11 +2605,13 @@ awards() {
 rules_mode() {
   banner "rules"
   section "WHAT COUNTS AS A CODING AGENT" "by program name, or by the script an interpreter runs"
+  agent_labels | awk '{ if (length(l) + length($0) > 96) { print "  " l; l = "" } l = l (l == "" ? "" : "  ") $0 } END { print "  " l }'
+  printf '\n'
   cat <<'EOF'
-  claude  codex  gemini  opencode  aider  cursor-agent  amp  goose  crush  droid  qwen  kiro-cli
-  copilot  hermes  auggie  cline  plandex  openhands  kimi  devin  kilo  continue  grok  junie  jules
-  antigravity (its program is called agy)
-
+  - antigravity is the program agy, mistral-vibe is vibe, amazon-q is q chat, rovo-dev is acli rovodev.
+  - Names that other programs use too (coder, snow, duo, forge, cmd) need more proof, such as the package they run from.
+  - Not in the list? A program that starts MCP servers, speaks the Agent Client Protocol or takes agent-style flags is shown
+    as "looks like a coding agent". YARE_DOCTOR_AGENTS=name counts it from then on.
   - Also found when launched through node, bun, deno, python, ruby, uv, uvx, npx, bunx or pnpm,
     for example `node .../@google/gemini-cli/...` or `python -m aider`. Only the script or module the interpreter
     runs counts; its arguments never do (`node server.js --name claude` is not a Claude session).
@@ -2569,6 +2620,7 @@ rules_mode() {
     Antigravity runs, and the claude.app that the Claude desktop app runs for its Code tab.
   - Not a session: --version, --help, login, logout, update, upgrade, doctor, config, completion, install,
     mcp, auth, plugin. `goose` counts only for session / run / web / acp; `hermes` only for the Hermes agent.
+  - openclaw, nanobot, zeroclaw and picoclaw count only for a chat you have open. Their gateway is a background service.
   - Helper processes of apps (--type=, "helper") are never agents. This script and its own tools are ignored.
 EOF
   section "SESSIONS" "everything below an agent is one session"
@@ -3127,17 +3179,21 @@ prom_mode() {
 # ---- --installed: which coding agents are installed on this Mac (nothing is run, only looked for) ----
 # Prints one line per agent found, by name in PATH and the usual install folders: name<TAB>path (or "-")<TAB>sessions running now
 installed_scan() {
-  local dirs d a f found run
-  dirs="${PATH//:/ } $HOME/.local/bin $HOME/.claude/local $HOME/.npm-global/bin $HOME/.bun/bin $HOME/.cargo/bin $HOME/.opencode/bin $HOME/.cursor/bin $HOME/.volta/bin $HOME/go/bin /opt/homebrew/bin /usr/local/bin"
-  for a in claude codex gemini opencode aider cursor-agent amp goose crush droid qwen kiro-cli copilot hermes auggie cline plandex openhands kimi devin kilo cn grok junie jules agy; do
-    found=""
-    for d in $dirs; do
-      [ -n "$d" ] || continue
-      f="$d/$a"
-      if [ -x "$f" ] && [ ! -d "$f" ]; then found="$f"; break; fi
-    done
-    run=$(echo "$SCAN" | awk -F'\t' -v a="$a" '$1 == "SESS" { split($2, p, "#"); if (p[1] == a || (a == "cn" && p[1] == "continue") || (a == "agy" && p[1] == "antigravity")) c++ } END { print c + 0 }')
-    if [ -n "$found" ] || [ "$run" -gt 0 ]; then printf '%s\t%s\t%s\n' "$a" "${found:--}" "$run"; fi
+  local dirs d a f found run runs name seen=" "
+  dirs="${PATH//:/ } $HOME/.local/bin $HOME/.claude/local $HOME/.npm-global/bin $HOME/.bun/bin $HOME/.cargo/bin $HOME/.opencode/bin $HOME/.amp/bin $HOME/.cursor/bin $HOME/.volta/bin $HOME/go/bin /opt/homebrew/bin /usr/local/bin"
+  runs=$(echo "$SCAN" | awk -F'\t' '$1 == "SESS" { split($2, p, "#"); c[p[1]]++ } END { for (k in c) printf " %s=%d ", k, c[k] }')
+  for a in $AGENT_BINS $AGENT_BINJS; do
+    name="${a#*=}"; name="${name%%:*}"; f=1
+    case "$a" in q=*|forge=*|acli=*|oz=*|*:?) f=0;; esac   # other tools use these names, so a file called that proves nothing
+    a="${a%%=*}"; found=""
+    case "$seen" in *" $name "*) continue;; esac
+    if (( f )); then
+      for d in $dirs; do
+        if [ -x "$d/$a" ] && [ ! -d "$d/$a" ]; then found="$d/$a"; break; fi
+      done
+    fi
+    run=0; case "$runs" in *" $name="*) run="${runs#* "$name="}"; run="${run%% *}";; esac
+    if [ -n "$found" ] || [ "$run" -gt 0 ]; then printf '%s\t%s\t%s\n' "$a" "${found:--}" "$run"; seen="$seen$name "; fi
   done
 }
 
