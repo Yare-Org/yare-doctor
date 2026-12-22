@@ -58,6 +58,17 @@
           }
         ]
       }
+    ],
+    "PreCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v perl >/dev/null 2>&1 || exit 0; perl \"${CLAUDE_PLUGIN_ROOT}/scripts/saver.pl\" compact",
+            "timeout": 10
+          }
+        ]
+      }
     ]
   }
 }

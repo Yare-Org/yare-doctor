@@ -1,6 +1,7 @@
 # Drives the yare-saver hook the way Claude Code does: JSON on stdin, JSON (or nothing) on stdout.
 # Usage: python3 tests/saver_test.py
-import json, os, pathlib, random, subprocess, sys, tempfile, threading, time
+import json, os, pathlib, random, re, subprocess, sys, tempfile, threading, time
+sys.stdout.reconfigure(errors="replace")
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SAVER = ROOT / 'plugins/yare-saver/scripts/saver.pl'
@@ -276,6 +277,38 @@ check('... again at the next step', '310k' in says(310000).get('systemMessage', 
 check('... and after /compact it starts over', says(40000) == {} and '155k' in says(155000).get('systemMessage', ''))
 check('it can be turned off', says(700000, session='off', CLAUDE_PLUGIN_OPTION_RESUME_HINT='false') == {})
 
+# ---- /yare-saver:fresh: a note for the next conversation ----
+fresh_home = tmp / 'fresh'; (fresh_home / 'projects' / 'p').mkdir(parents=True)
+(fresh_home / 'projects' / 'p' / 'abc-1.jsonl').write_text('{}\n')
+fdata = tmp / 'fresh data'
+def keep(text, folder='/work/a', sid='abc-1'):
+    return subprocess.run(['perl', SAVER, 'keep', str(fdata), folder, sid], input=text, capture_output=True, encoding='utf-8', env={**os.environ, 'CLAUDE_CONFIG_DIR': str(fresh_home)}).stdout
+def begin(source='clear', folder='/work/a', **more):
+    env = {k: v for k, v in os.environ.items() if k != 'CLAUDE_PROJECT_DIR'}
+    r = subprocess.run(['perl', SAVER, 'start'], input=json.dumps({'source': source, 'cwd': folder, 'session_id': 'new', **more}), capture_output=True, encoding='utf-8', env={**env, 'CLAUDE_PLUGIN_DATA': str(fdata)})
+    return json.loads(r.stdout) if r.stdout else {}
+NOTE = '**What the user wants:** never commit. The ticket is KR-1 for Zo\u00eb \u2713.\n' + 'It also has "quotes", $dollars, `ticks` and \\ backslashes.\n' * 5
+said = keep(NOTE)
+check('fresh: the note is saved and says what to do next', 'Saved' in said and '/clear' in said, said)
+check('fresh: a note for another folder is not used', begin(folder='/work/b') == {})
+check('fresh: resuming or compacting does not take it', begin('resume') == {} and begin('compact') == {})
+got = begin(); text = got.get('hookSpecificOutput', {}).get('additionalContext', '')
+check('fresh: the next conversation gets every character of it', NOTE.strip() in text, got)
+check('fresh: it says where the whole conversation is', 'abc-1.jsonl' in text, text)
+check('fresh: the user is told', 'note' in got.get('systemMessage', ''), got)
+check('fresh: only once', begin() == {})
+check('fresh: a note that is too short or too long is refused', 'Not saved' in keep('ok') and 'Not saved' in keep('x' * 9001) and begin() == {})
+keep(NOTE); [os.utime(f, (time.time() - 3600,) * 2) for f in (fdata / 'notes').iterdir()]
+check('fresh: a new terminal takes it only within half an hour', begin('startup') == {})
+check('fresh: /clear takes it for a day', begin() != {})
+keep(NOTE); check('fresh: a new terminal right after takes it', begin('startup') != {})
+keep(NOTE, sid='../../etc/x'); check('fresh: an odd session id is ignored', 'jsonl' not in begin()['hookSpecificOutput']['additionalContext'])
+check('fresh: no files left behind', list((fdata / 'notes').iterdir()) == [])
+c = subprocess.run(['perl', SAVER, 'compact'], capture_output=True, encoding='utf-8', env={**os.environ, 'CLAUDE_PLUGIN_DATA': str(fdata)}).stdout
+check('compact: says what to keep', 'word for word' in c and len(c) < 1000, c)
+c = subprocess.run(['perl', SAVER, 'compact'], capture_output=True, encoding='utf-8', env={**os.environ, 'CLAUDE_PLUGIN_OPTION_COMPACT_NOTES': 'false'}).stdout
+check('compact: can be turned off', c == '', c)
+
 # usage: from Claude Code's own logs
 logs = tmp / 'config/projects/p'
 logs.mkdir(parents=True)
@@ -289,6 +322,14 @@ u = usage()
 check('usage counts sessions and requests once', '1 session and 3 requests' in u.stdout and '100k tokens on average' in u.stdout and u.stderr == '', u.stdout + u.stderr)
 check('usage adds up what each tool returned, once', '| Bash | 10k | 76% | 1 |' in u.stdout and '| linear (MCP) | 3k | 23% | 1 |' in u.stdout, u.stdout)
 check('usage names the biggest result', '10k tokens: Bash' in u.stdout and '/clear' in u.stdout, u.stdout)
+def long_log(name, sizes):
+    d = tmp / name / 'projects' / 'p'; d.mkdir(parents=True)
+    (d / 's.jsonl').write_text(''.join(json.dumps({'type': 'assistant', 'message': {'id': f'msg_{name}{i}', 'content': [], 'usage': {'input_tokens': 0, 'cache_creation_input_tokens': 1000, 'cache_read_input_tokens': n - 1000, 'output_tokens': 500}}, 'timestamp': stamp}, separators=(',', ':')) + '\n' for i, n in enumerate(sizes)))
+    return usage(d=name).stdout
+u = long_log('long', [21000 + 2500 * i for i in range(130)])
+check('usage: a long conversation gets the advice and a number', '/yare-saver:fresh' in u and 10 < int((re.search(r'about (\d+)% less', u) or [0, 0])[1]) < 60, u)
+check('usage: a short one does not', '/yare-saver:fresh' not in long_log('short', [21000 + 2500 * i for i in range(40)]))
+check('usage: nor one that starts out big', '/yare-saver:fresh' not in long_log('heavy', [120000 + 2500 * i for i in range(130)]))
 check('usage with no logs', 'No Claude Code sessions' in usage(d='nothing').stdout)
 
 # quality: nothing it leaves out is anything but noise

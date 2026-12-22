@@ -2,6 +2,12 @@
 
 Versions follow [semver](https://semver.org). The 0.x line means the output format and options can still change.
 
+## yare-saver 0.3.0 (2026-12-22)
+
+- **New: `/yare-saver:fresh`.** Claude writes a short note, you type `/clear`, and the new conversation carries on from it. In our test (14 bugs in one long conversation, two runs each way) that took 40% fewer tokens and cost 15% less, and 72 of 72 checks passed both ways. Run it yourself with `tests/compare_long.py`.
+- `/yare-saver:usage` works out from your own logs how much that would have saved you.
+- When Claude Code compacts a conversation, the plugin asks it to keep your rules, names, numbers and decisions word for word.
+
 ## yare-saver 0.2.0 (2026-12-22)
 
 The Claude Code plugin has its own version. `/plugin update yare-saver` gets this one.

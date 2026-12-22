@@ -1,7 +1,9 @@
 #!/usr/bin/env perl
 # Yare Saver: the hook behind the plugin. It reads what Claude Code sends on stdin and answers with JSON.
 #
-#   saver.pl start         SessionStart: warns you before you resume a big session. Claude is told nothing
+#   saver.pl start         SessionStart: hands over the note from /yare-saver:fresh, or warns you before you resume a big session
+#   saver.pl keep          saves that note
+#   saver.pl compact       PreCompact: what must not get lost when Claude Code sums up a conversation
 #   saver.pl prompt        UserPromptSubmit: remembers when you last wrote, and tells you when the conversation has become long
 #   saver.pl before        PreToolUse: skips a repeated test run, shares one that is running, guards big files, notices changes
 #   saver.pl after         PostToolUse for Bash: takes passing tests and progress lines out of build and test output, tidies the rest
@@ -343,7 +345,7 @@ sub prompt { # nothing of what you wrote is kept, only when, and whether it soun
   return if $before >= $step;
   folder("$data/long");
   save($told, $step);
-  print JSON::PP->new->ascii->encode({ systemMessage => sprintf 'yare-saver: this conversation is %dk tokens, and all of it goes along with every step Claude takes. New topic? /clear. Same topic? /compact.', $n / 1000 });
+  print JSON::PP->new->ascii->encode({ systemMessage => sprintf 'yare-saver: this conversation is %dk tokens, and all of it goes along with every step Claude takes. New topic? /clear. Same topic? /yare-saver:fresh, then /clear: Claude carries on from a short note.', $n / 1000 });
   return;
 }
 sub before {
@@ -582,6 +584,37 @@ sub report {
 # ---- usage ----
 
 # Where the tokens went, from the logs Claude Code keeps in your home folder. Only this computer, and nothing leaves it.
+# What the same work would have cost with a short note and a new conversation (/yare-saver:fresh) each time it reached $size.
+# $steps: what was sent and written, request by request, in one conversation. In tokens at the price of new input.
+sub replay {
+  my ($steps, $size) = @_;
+  my ($start, $cuts, $after) = ($steps->[0][0], 0, 0);
+  for (1 .. $#$steps) { if ($steps->[$_][0] < $steps->[$_ - 1][0] - 20_000) { $cuts++; $after += $steps->[$_][0] } }
+  $after = $cuts ? $after / $cuts : 0;                                # how big compaction left it
+  return if $size && $size < $start + 60_000;
+  my ($now, $cost) = ($start, 2 * $start);
+  for my $i (1 .. $#$steps) {
+    my $more = $steps->[$i][0] - $steps->[$i - 1][0];
+    my $cut  = $more < -20_000;
+    $more = $steps->[$i][1] + 1500 if $cut;                           # an ordinary step's worth
+    $more = 0 if $more < 0;
+    if ($size ? $now + $more > $size : $cut) {
+      # two steps to write the note, or one to sum up; then what the new start costs, and looking things up again
+      $cost += $size ? 0.2 * $now + 7 * 2000 + 0.1 * $start + 2 * 10_000 : 0.1 * $now + 5 * 6000 + 2 * $after;
+      $now = $size ? $start + 2000 : $after;
+      $cost += 0.3 * $now + 2 * 10_000;
+      $now += 10_000;
+    }
+    $cost += 0.1 * $now + 2 * $more + 5 * $steps->[$i][1];
+    $now += $more;
+  }
+  return $cost;
+}
+sub fresh { # how much that would have saved, in percent, over all conversations; nothing if it hardly matters
+  my ($was, $new) = (0, 0);
+  for my $c (grep { @$_ > 1 } @_) { my $x = replay($c); my $y = replay($c, 150_000); $was += $x; $new += defined $y && $y < $x ? $y : $x }
+  return $was && $new < 0.95 * $was ? 100 - 100 * $new / $was : 0;
+}
 sub usage {
   my $days = ($_[0] // '') =~ /^(\d{1,3})$/ && $1 > 0 ? $1 : 7;
   require File::Find; require Time::HiRes;
@@ -591,7 +624,7 @@ sub usage {
   my $iso = sprintf '%04d-%02d-%02dT%02d:%02d', $g[5] + 1900, $g[4] + 1, @g[3, 2, 1];
   my @files;
   File::Find::find({ no_chdir => 1, wanted => sub { my @s = stat; push @files, [$_, $s[9]] if /\.jsonl$/ && @s && $s[9] > $from } }, $dir) if -d $dir;
-  my ($stop, $left, %tool, %size, %count, %seen, %sum, @big, %chat) = (Time::HiRes::time() + 20, 0);
+  my ($stop, $left, %tool, %size, %count, %seen, %sum, @big, %chat, %steps) = (Time::HiRes::time() + 20, 0);
   for my $f (map { $_->[0] } sort { $b->[1] <=> $a->[1] } @files) {
     if (Time::HiRes::time() > $stop) { $left++; next }
     open my $h, '<:raw', $f or next;
@@ -602,6 +635,11 @@ sub usage {
         next unless $l =~ /"message":\{.*?"id":"(msg_[^"]+)"/ && !$seen{$1}++;
         $sum{turns}++; $chat{$f} = 1;
         for my $k (qw(input_tokens cache_read_input_tokens cache_creation_input_tokens output_tokens)) { $sum{$k} += $1 if $l =~ /"usage":\{[^}]*?"$k":(\d+)/ || $l =~ /"$k":(\d+)/ }
+        if ($f !~ m{[/\\]subagents[/\\]}) {
+          my %u; for my $k (qw(input_tokens cache_read_input_tokens cache_creation_input_tokens output_tokens)) { $u{$k} = $l =~ /"usage":\{[^}]*?"$k":(\d+)/ || $l =~ /"$k":(\d+)/ ? $1 : 0 }
+          my $sent = $u{input_tokens} + $u{cache_read_input_tokens} + $u{cache_creation_input_tokens};
+          push @{ $steps{$f} }, [$sent, $u{output_tokens}] if $sent;
+        }
       } elsif ($l =~ /"type":"user"/) {
         while ($l =~ /"tool_use_id":"([^"]+)"/g) {
           my ($id, $at) = ($1, pos $l);
@@ -640,7 +678,9 @@ sub usage {
     for (grep { defined } @big[0 .. 4]) { my $c = $_->[2]; $c =~ s/\\[nt]/ /g; $c =~ s/\\(.)/$1/g; $c =~ s/`//g; $c =~ s/\s+/ /g; printf "- %s tokens: %s%s\n", $k->($_->[0] / 4), $_->[1], $c ne '' ? ' `' . substr($c, 0, 70) . (length $c > 70 ? '...' : '') . '`' : '' }
   }
   my @do;
-  push @do, sprintf 'Conversations are long (%s tokens per request). Start a new topic with /clear, and use /compact when you stay on the same one.', $k->($avg) if $avg > 80_000;
+  my $less = fresh(values %steps);
+  push @do, sprintf 'Start over sooner: at about 150k tokens, type `/yare-saver:fresh` and then `/clear`. Claude carries on from a short note. The same work would have cost about %.0f%% less in %s.', $less, $span if $less;
+  push @do, sprintf 'Start a new topic with /clear. A request sends %s tokens on average, and what the last topic left behind goes along every time.', $k->($avg) if $avg > 80_000;
   push @do, sprintf '%.0f%% of what was sent was not in the cache yet, and that part costs far more. Long breaks do this: finish a task before you leave it, or start fresh when you are back.', 100 * $sum{cache_creation_input_tokens} / $in if $in && $sum{cache_creation_input_tokens} / $in > 0.15;
   my ($mcp) = sort { $size{$b} <=> $size{$a} } grep { /\(MCP\)$/ } keys %size;
   push @do, sprintf '%s returned %s tokens. Turn it off with /mcp in projects that do not need it.', $mcp, $k->($size{$mcp} / 4) if $mcp && $size{$mcp} > 0.15 * $all;
@@ -652,19 +692,68 @@ sub usage {
   return;
 }
 
+# ---- a note instead of a long conversation ----
+
+sub keep { # /yare-saver:fresh: Claude writes the note, this saves it for the next conversation in the same folder
+  my ($where, $dir, $id) = @_;
+  $data = $where if defined $where && $where =~ m{[/\\]};
+  binmode STDIN; binmode STDOUT;
+  my $text = do { local $/; <STDIN> } // '';
+  $text =~ s/\r\n/\n/g;
+  $text =~ s/^\s+|\s+$//g;
+  if (length $text < 200)    { print "Not saved: this note is empty or too short to carry on from. Write it again.\n"; return }
+  if (length $text > 9000)   { printf "Not saved: %s characters is too long. Bring it under 8,000 and save it again. Keep the rules, names and numbers; shorten the rest.\n", commas(length $text); return }
+  my ($log, $all) = (undef, ($ENV{CLAUDE_CONFIG_DIR} || "$home/.claude") . '/projects');
+  if (($id // '') =~ /^[\w-]+$/ && opendir my $h, $all) { ($log) = grep { -f } map { "$all/$_/$id.jsonl" } grep { !/^\./ } readdir $h }
+  $text .= "\n\nThe whole earlier conversation is in $log (one JSON object a line). If something you need is not in this note, search that file with grep instead of guessing." if $log;
+  folder("$data/notes");
+  save("$data/notes/" . key($dir // ''), $text) or do { print "Not saved: the plugin's folder cannot be written.\n"; return };
+  printf "Saved (about %s tokens). Tell the user: Type /clear and carry on. The new conversation starts from this note.\n", commas(length($text) / 4);
+  return;
+}
+sub carry { # the next conversation: once, and only soon after, so that it never turns up out of nowhere
+  my ($raw) = @_;
+  my ($why) = $raw =~ /"source"\s*:\s*"(clear|startup)"/ or return;
+  require JSON::PP;
+  my $in = JSON::PP->new->utf8->decode($raw);
+  for my $dir (grep { defined && length } $ENV{CLAUDE_PROJECT_DIR}, $in->{cwd}) {
+    my $f = "$data/notes/" . key($dir);
+    my $age = -e $f ? time - (stat _)[9] : next;
+    next if $age > ($why eq 'clear' ? 86400 : 1800);
+    my $text = load($f) // next;
+    unlink $f;
+    utf8::decode($text);
+    print JSON::PP->new->ascii->canonical->encode({
+      hookSpecificOutput => { hookEventName => 'SessionStart', additionalContext => "This continues an earlier conversation with the same user, who asked for this note and then started over to save tokens. What it says about the user's wishes still holds. Files may have changed since.\n\n$text" },
+      systemMessage => 'yare-saver: Claude has the note from your last conversation. Just carry on.' });
+    return 1;
+  }
+  return;
+}
+
 if ($mode eq 'start') {
   # resuming a long conversation after a break: tell the person (not Claude) what the next message costs
-  if (on('resume_hint') && !-t STDIN) {
-    my $raw = do { local $/; <STDIN> } // '';
+  my $raw = -t STDIN ? '' : do { local $/; <STDIN> } // '';
+  exit 0 if $raw && eval { carry($raw) };
+  if (on('resume_hint')) {
     my ($n) = $raw =~ /"context_tokens"\s*:\s*(\d+)/;
     if ($n && $n >= 100_000 && $raw =~ /"source"\s*:\s*"(?:resume|fork)"/ && $raw =~ /"prompt_cache_likely_expired"\s*:\s*true/) {
       my ($usd) = $raw =~ /"estimated_cache_write_usd"\s*:\s*([\d.]+)/;
-      $hint = sprintf 'yare-saver: this conversation is %dk tokens and no longer cached, so your next message sends all of it at full price%s. New topic? /clear first. Staying on it for a while? /compact.', $n / 1000, $usd && $usd >= 0.01 ? sprintf(' (about $%.2f)', $usd) : '';
+      $hint = sprintf 'yare-saver: this conversation is %dk tokens and no longer cached, so your next message sends all of it at full price%s. New topic? /clear first. Staying on it? /yare-saver:fresh, then /clear: Claude carries on from a short note.', $n / 1000, $usd && $usd >= 0.01 ? sprintf(' (about $%.2f)', $usd) : '';
     }
   }
   print '{"systemMessage":"' . $hint . '"}' if $hint;
   exit 0;
 }
+if ($mode eq 'compact') { # Claude Code adds this to what it asks for when it sums up the conversation
+  print <<'END' if on('compact_notes');
+Keep word for word: every rule, limit, name, number and ID the user gave that can still matter, and every decision with its reason.
+Keep: which files were changed and why, how to run the tests and their last result, what was tried and did not work, and what is still open.
+Leave out the text of files and logs. Name the file instead: it can be read again.
+END
+  exit 0;
+}
+if ($mode eq 'keep') { keep(@ARGV); exit 0 }
 if ($mode eq 'report') { report(@ARGV); exit 0 }
 if ($mode eq 'usage') { usage(@ARGV); exit 0 }
 eval {
