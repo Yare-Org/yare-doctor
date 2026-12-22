@@ -1,6 +1,7 @@
 # Drives the yare-saver hook the way Claude Code does: JSON on stdin, JSON (or nothing) on stdout.
 # Usage: python3 tests/saver_test.py
 import json, os, pathlib, random, re, subprocess, sys, tempfile, threading, time
+sys.stdout.reconfigure(errors="replace")
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SAVER = ROOT / 'plugins/yare-saver/scripts/saver.pl'

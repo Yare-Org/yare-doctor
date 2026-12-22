@@ -699,17 +699,18 @@ sub keep { # /yare-saver:fresh: Claude writes the note, this saves it for the ne
   $data = $where if defined $where && $where =~ m{[/\\]};
   binmode STDIN; binmode STDOUT;
   my $text = do { local $/; <STDIN> } // '';
+  $text =~ s/\r\n/\n/g;
   $text =~ s/^\s+|\s+$//g;
   if (length $text < 200)    { print "Not saved: this note is empty or too short to carry on from. Write it again.\n"; return }
   if (length $text > 9000)   { printf "Not saved: %s characters is too long. Bring it under 8,000 and save it again. Keep the rules, names and numbers; shorten the rest.\n", commas(length $text); return }
-  my ($log) = ($id // '') =~ /^[\w-]+$/ ? glob(quoted(($ENV{CLAUDE_CONFIG_DIR} || "$home/.claude") . '/projects') . "/*/$id.jsonl") : ();
+  my ($log, $all) = (undef, ($ENV{CLAUDE_CONFIG_DIR} || "$home/.claude") . '/projects');
+  if (($id // '') =~ /^[\w-]+$/ && opendir my $h, $all) { ($log) = grep { -f } map { "$all/$_/$id.jsonl" } grep { !/^\./ } readdir $h }
   $text .= "\n\nThe whole earlier conversation is in $log (one JSON object a line). If something you need is not in this note, search that file with grep instead of guessing." if $log;
   folder("$data/notes");
   save("$data/notes/" . key($dir // ''), $text) or do { print "Not saved: the plugin's folder cannot be written.\n"; return };
   printf "Saved (about %s tokens). Tell the user: Type /clear and carry on. The new conversation starts from this note.\n", commas(length($text) / 4);
   return;
 }
-sub quoted { my ($p) = @_; $p =~ s/([\\\s*?\[\]{}~'"])/\\$1/g; return $p }
 sub carry { # the next conversation: once, and only soon after, so that it never turns up out of nowhere
   my ($raw) = @_;
   my ($why) = $raw =~ /"source"\s*:\s*"(clear|startup)"/ or return;
