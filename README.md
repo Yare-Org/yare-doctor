@@ -69,7 +69,7 @@ In Claude Code:
 /plugin install yare-saver@yare
 ```
 
-It leaves passing tests and progress lines out of what Claude reads, and nothing else. When the same tests just ran and nothing changed, they don't run again, even from another session. It tells you when a conversation has become expensive. `/yare-saver:usage` shows where your tokens went, and `/yare-saver:saved` what the plugin saved. [How it works, what we measured, and what it leaves alone](plugins/yare-saver/README.md).
+When a conversation gets long and expensive, it lets Claude carry on from a short note: 40% fewer tokens for the same work in our test. It also leaves passing tests and progress lines out of what Claude reads, and nothing else. When the same tests just ran and nothing changed, they don't run again, even from another session. `/yare-saver:usage` shows where your tokens went, and `/yare-saver:saved` what the plugin saved. [How it works, what we measured, and what it leaves alone](plugins/yare-saver/README.md).
 
 ## What it does not do
 

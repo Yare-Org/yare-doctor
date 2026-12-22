@@ -1,6 +1,6 @@
 # Yare Saver
 
-A Claude Code plugin that saves tokens and compute. Nothing to set up after you install it:
+A Claude Code plugin that saves tokens and compute. In our test, Claude fixed the same 14 bugs with **40% fewer tokens** and 15% lower cost, and the work was as good.
 
 ```
 /plugin install yare-saver --marketplace Yare-Org/yare-doctor
@@ -8,9 +8,17 @@ A Claude Code plugin that saves tokens and compute. Nothing to set up after you 
 
 On a version of Claude Code before 2.1.275, run `/plugin marketplace add Yare-Org/yare-doctor` and then `/plugin install yare-saver@yare`.
 
-## Why it saves anything
+## Long conversations: `/yare-saver:fresh`
 
-Claude has no memory between requests, so Claude Code sends the whole conversation again each time. Whatever a command prints is therefore paid for once when it arrives, and again (at a lower, cached price) with every request after that. Less text in the conversation is the saving. Tests that don't run are the other one: that is time and CPU on your computer.
+Claude has no memory between requests, so Claude Code sends the whole conversation again with every step. The longer it gets, the more each step costs.
+
+1. The plugin tells you when yours passes 150,000 tokens.
+2. Type `/yare-saver:fresh`. Claude writes a short note: what you want, your rules, names and numbers in your own words, what is done, what was decided, what is open.
+3. Type `/clear` and carry on. The new conversation starts from the note, and knows where the old one is if it has to look something up.
+
+Changing to a new topic? Just `/clear`. `/compact` also makes a conversation shorter, but it keeps much more, and in our test it cost more than it saved.
+
+`/yare-saver:usage` works out from your own logs how much this would have saved you.
 
 ## What it does by itself
 
@@ -20,8 +28,9 @@ Claude has no memory between requests, so Claude Code sends the whole conversati
 - **Tidies other output.** JSON without its indentation, repeated lines folded, no progress bars or colour codes, lines over 2,000 characters cut (and kept on disk). The text of a file is never touched.
 - **Guards big files.** Claude is asked to search lockfiles, minified files, source maps, and logs or data files over 100 KB instead of reading them whole.
 - **Tells you when a conversation is expensive.** Once at 150,000, 300,000 and 600,000 tokens, and before you resume a big one that is no longer cached. Only you see it, so it adds no tokens.
+- **Keeps what matters when Claude Code compacts.** It asks for your rules, names, numbers and decisions word for word.
 
-It gives Claude no instructions. Installing it adds one line to each session: what `/yare-saver:doctor` is for.
+Installing it adds one line to each session: what `/yare-saver:doctor` is for.
 
 ## Does Claude still do the job as well?
 
@@ -32,31 +41,40 @@ That comes first. Where saving tokens and seeing everything are at odds, Claude 
 - **In doubt, the tests run.** An old result is dropped after any edit, any command that does more than look (a build, a script, starting a service), any call to an MCP server, and when you ask for the tests yourself. A failure is dropped as soon as you write anything.
 - **Claude can always go around it** by asking twice, and when it does so often, the plugin turns that part off for that project for a week.
 
-We also gave Claude five coding tasks on two real projects, three times with the plugin and three times without. Checks that Claude never saw graded the work: **15 of 15 right with the plugin, 15 of 15 without.** That is a small test. It rules out a big difference, not a small one. Run it yourself with [compare.py](https://github.com/Yare-Org/yare-doctor/blob/main/tests/compare.py); it uses your own Claude account.
+We also tested whole tasks, graded by checks that Claude never saw:
+
+- **One long job:** 14 bugs in Express, one after the other, with rules, names and dates given only at the start. Two runs each way: **72 of 72 checks passed with the plugin, 72 of 72 without.**
+- **Short tasks:** five tasks on two projects, three times each way: **15 of 15 right with it, 15 of 15 without.**
+
+These are small tests with one model (Sonnet). They rule out a big difference, not a small one. Run them on your own Claude account: [compare_long.py](https://github.com/Yare-Org/yare-doctor/blob/main/tests/compare_long.py) and [compare.py](https://github.com/Yare-Org/yare-doctor/blob/main/tests/compare.py).
 
 ## How much does it save?
 
-It depends on your work, and it is often little:
+| | Tokens sent | Cost at list prices |
+|---|---|---|
+| 14 bugs, one long conversation | 15.9M | $3.67 |
+| The same with `/yare-saver:fresh`, once at 150,000 tokens | 9.6M (40% less) | $3.12 (15% less) |
 
-- **A long test run:** `npm test` in expressjs/body-parser prints 396 lines, and Claude reads 25 (90% fewer characters).
-- **Whole tasks:** in the 15 tasks above it had something to do in 3, and those cost about a quarter less. In the other 12, Claude had already cut the output itself (`npm test | tail -30`). All 15 together cost 3% less, which can be chance.
-- It does most in projects with long test output, and when several sessions work on the same code.
+Cost falls less than tokens, because tokens that are sent again are cheap. It grows with the length of your conversations: after the note, the rest of the job cost about a third less. Conversations that stay short save little: the five short tasks cost 3% less, which can be chance.
 
-`/yare-saver:saved` shows your own number, and takes off what Claude read or ran after all.
+A long test run gets much shorter too: `npm test` in expressjs/body-parser prints 396 lines, and Claude reads 25.
+
+`/yare-saver:saved` shows what the automatic part saved you, and takes off what Claude read or ran after all.
 
 ## Commands
 
 | Command | What it does |
 |---|---|
+| `/yare-saver:fresh` | Writes a short note, so that you can `/clear` and carry on for less. |
 | `/yare-saver:usage` | Where your tokens went in the last 7 days: which tools, the biggest results, and what would help most. It reads the logs Claude Code keeps on your computer. |
 | `/yare-saver:saved` | How many tokens and test runs the plugin saved in the last 7 days. |
 | `/yare-saver:doctor` | What your coding agents are doing to this computer, with [yare-doctor](https://github.com/Yare-Org/yare-doctor). |
 
-Add a number to the first two for another number of days.
+Add a number to `usage` or `saved` for another number of days.
 
 ## Good to know
 
-- **Private.** It makes no network calls. Logs and results stay in the plugin's own folder. Of what you write to Claude it keeps only the time.
+- **Private.** It makes no network calls. Logs and results stay in the plugin's own folder. Of what you write to Claude it keeps only the time, and the note you ask for until the next conversation has read it.
 - **Careful.** It never approves a command and never changes one. Repeats are only skipped inside a git repository.
 - **It cannot see everything.** Something you do outside Claude, such as changing a database by hand, can change a test without a file changing. Commands with `e2e`, `integration` or `staging` in them always run. You can turn each part off in the plugin's settings.
 - **Token counts are estimates**, at 4 characters for a token.
