@@ -148,7 +148,7 @@ sub shorten { # the warnings and errors, then the ending
   my (@keep, %seen, $more);
   for my $i (0 .. $from - 1) {
     # in tests that passed, "error" and "fail" are only names of tests, such as "should handle errors"
-    next unless $l[$i] =~ ($passed ? qr/\b(?:warn(?:ing)?s?|deprecat\w+|vulnerab\w+|skipped)\b/i : qr/\b(?:warn(?:ing)?s?|errors?|fail\w*|deprecated|vulnerab\w+|skipped|panic|exception)\b/i);
+    next unless $l[$i] =~ ($passed ? qr/\b(?:warn(?:ing)?s?|deprecated|deprecation|vulnerab\w+|skipped)\b/i : qr/\b(?:warn(?:ing)?s?|errors?|fail\w*|deprecated|vulnerab\w+|skipped|panic|exception)\b/i);
     next if $l[$i] =~ /^\s*(?:[\x{2713}\x{2714}\x{221a}]|ok\b|PASS\b|--- PASS)/;
     (my $k = $l[$i]) =~ s/\d+/0/g;
     next if $seen{$k}++;
