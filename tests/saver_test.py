@@ -1,6 +1,6 @@
 # Drives the yare-saver hook the way Claude Code does: JSON on stdin, JSON (or nothing) on stdout.
 # Usage: python3 tests/saver_test.py
-import json, os, pathlib, subprocess, sys, tempfile, time
+import json, os, pathlib, subprocess, sys, tempfile, threading, time
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SAVER = ROOT / 'plugins/yare-saver/scripts/saver.pl'
@@ -170,7 +170,6 @@ before('npm run test:off'); fail('npm run test:off')
 check('it can be turned off', before('npm run test:off', CLAUDE_PLUGIN_OPTION_SKIP_REPEATS='false') is None)
 
 # one run for two sessions
-import threading
 def later(what, *a, **k):
     th = threading.Timer(1.0, what, a, k); th.start(); return th
 
