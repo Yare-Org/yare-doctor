@@ -144,6 +144,13 @@ s = raw('start', '{}')
 check('the session starts with one short line', s['hookEventName'] == 'SessionStart' and '"| tail"' in s['additionalContext'] and len(s['additionalContext']) < 300, s)
 check('... or none when everything is off', raw('start', '{}', CLAUDE_PLUGIN_OPTION_SHORTEN='false', CLAUDE_PLUGIN_OPTION_SKIP_REPEATS='false') is None)
 
+# a test that passed can have any name
+names = ''.join(f'  \u2714 should handle error number {i}\n' for i in range(300)) + '  errors when closing\n(node:1) Warning: Closing a file descriptor\n  \u2714 warns about old options\n' + 'x\n' * 25 + '300 passing\n'
+before('npm test')
+b = after('npm test', names)
+t_ = b and b['updatedToolOutput']['stdout']
+check('names of passing tests are not mistaken for errors', t_ and 'should handle' not in t_ and 'errors when' not in t_ and 'Warning: Closing' in t_ and 'warns about' not in t_ and '300 passing' in t_, t_)
+
 # failed runs: not repeated on the same code either
 def fail(command, error='Exit code 1\n2 tests failed: cart total', session='a', extra=None, **env):
     return raw('failed', json.dumps({'session_id': session, 'cwd': str(repo), 'tool_name': 'Bash', 'tool_use_id': f't{n}', 'duration_ms': 5000, 'tool_input': {'command': command}, 'error': error, **(extra or {})}), **env)

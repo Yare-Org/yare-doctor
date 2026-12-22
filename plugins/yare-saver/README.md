@@ -23,7 +23,7 @@ Claude has no memory between requests, so Claude Code sends the whole conversati
 
 Claude can always ask twice to run or read something anyway. To make this work, the plugin adds two lines to each session (about 60 tokens).
 
-How much it saves depends on your work. A long build or test log that passed usually shrinks by more than 90%. Most other output barely changes. `/yare-saver:saved` shows your own number.
+How much it saves depends on your work. For example, `npm test` in expressjs/body-parser prints 396 lines, and Claude reads 22 (94% fewer characters). Most other output barely changes. `/yare-saver:saved` shows your own number.
 
 ## Commands
 
