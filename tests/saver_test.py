@@ -144,11 +144,129 @@ s = raw('start', '{}')
 check('the session starts with one short line', s['hookEventName'] == 'SessionStart' and '"| tail"' in s['additionalContext'] and len(s['additionalContext']) < 300, s)
 check('... or none when everything is off', raw('start', '{}', CLAUDE_PLUGIN_OPTION_SHORTEN='false', CLAUDE_PLUGIN_OPTION_SKIP_REPEATS='false') is None)
 
+# failed runs: not repeated on the same code either
+def fail(command, error='Exit code 1\n2 tests failed: cart total', session='a', extra=None, **env):
+    return raw('failed', json.dumps({'session_id': session, 'cwd': str(repo), 'tool_name': 'Bash', 'tool_use_id': f't{n}', 'duration_ms': 5000, 'tool_input': {'command': command}, 'error': error, **(extra or {})}), **env)
+
+
+check('a first run goes through', before('npm run lint') is None)
+check('a failure says nothing itself', fail('npm run lint') is None)
+b = before('npm run lint')
+check('the same failure is not run again', b and 'already failed' in b['permissionDecisionReason'] and 'cart total' in b['permissionDecisionReason'], b)
+check('asking twice runs it', before('npm run lint') is None)
+fail('npm run lint')
+(repo / 'a.txt').write_text('fixed')
+check('a change runs it again', before('npm run lint') is None)
+after('npm run lint', 'ok\n')
+b = before('npm run lint')
+check('a pass replaces the failure', b and 'already passed' in b['permissionDecisionReason'], b)
+for bad in ('Command timed out after 2m', 'Exit code 127\nnot found', 'Exit code 137\nKilled', 'Exit code 1\nconnect ECONNREFUSED 127.0.0.1:5432', 'Exit code 1\nTest timed out in 5000ms'):
+    c = f'npm run test:u{len(bad)}'
+    before(c); fail(c, bad)
+    check(f'not remembered: {bad[:30]!r}', before(c) is None)
+before('npm run test:stop'); fail('npm run test:stop', extra={'is_interrupt': True})
+check('an interrupted run is not remembered', before('npm run test:stop') is None)
+before('npm run test:off'); fail('npm run test:off')
+check('it can be turned off', before('npm run test:off', CLAUDE_PLUGIN_OPTION_SKIP_REPEATS='false') is None)
+
+# one run for two sessions
+import threading
+def later(what, *a, **k):
+    th = threading.Timer(1.0, what, a, k); th.start(); return th
+
+
+def in_flight(command, finish):
+    """Session a starts the command; b asks while it runs. Returns what b hears, and how long it waited."""
+    before(command, session='a'); mine = f't{n}'
+    done = lambda: raw(finish, json.dumps({'session_id': 'a', 'cwd': str(repo), 'tool_name': 'Bash', 'tool_use_id': mine, 'duration_ms': 1000, 'tool_input': {'command': command},
+                                          **({'error': 'Exit code 1\nboom'} if finish == 'failed' else {'tool_response': {'stdout': 'all good', 'stderr': '', 'interrupted': False, 'isImage': False}})}))
+    th = later(done); t0 = time.time(); got = before(command, session='b'); took = time.time() - t0; th.join()
+    return got, took
+
+
+got, took = in_flight('npm run test:both', 'after')
+check('a second session gets the result of the first', got and 'another Claude session ran' in got['permissionDecisionReason'] and 'all good' in got['permissionDecisionReason'], got)
+check('it waits only as long as needed', .7 < took < 4, took)
+got, took = in_flight('npm run test:bad', 'failed')
+check('also when it fails', got and 'already failed' in got['permissionDecisionReason'], got)
+before('npm run test:gone', session='a')
+t0 = time.time()
+check('a run that never ends does not hold anyone', before('npm run test:gone', session='b', YARE_SAVER_WAIT='1') is None and time.time() - t0 < 5)
+before('npm run test:own', session='a')
+t0 = time.time()
+check('a session does not wait for itself', before('npm run test:own', session='a') is None and time.time() - t0 < 1.5)
+
+# tidy
+def tidied(command, out, **env):
+    before(command)
+    r = after(command, out, **env)
+    return r and r['updatedToolOutput']['stdout']
+
+
+rows = json.dumps([{'id': i, 'name': f'a "quoted"  name\\n {i}', 'big': 12345678901234567890} for i in range(200)], indent=2)
+short = tidied('gh api repos/x/y', rows)
+check('JSON loses its indentation and nothing else', short and json.loads(short) == json.loads(rows) and len(short) < .8 * len(rows))
+check('JSON of a file keeps its shape', tidied('cat data.json', rows) is None)
+check('so does JSON at the end of a chain', tidied('cd app && cat data.json', rows) is None)
+rep = 'start\n' + 'waiting for the server\n' * 300 + 'end\n'
+short = tidied('./poll.sh', rep)
+check('repeated lines fold', short == 'start\nwaiting for the server\n[the line above, 299 more times]\nend\n', short)
+check('two equal lines stay', 'x\nx\n' in (tidied('./poll.sh', 'x\nx\n' + rep) or ''))
+check('blank lines stay', '\n\n\n' in (tidied('./poll.sh', 'a\n\n\n\nb\n' + rep) or ''))
+line = 'head ' + 'z' * 9000 + ' tail\nnext\n'
+short = tidied('curl -s https://example.com', line)
+cutlog = short and short.split('All of it: ')[1].rstrip(']')
+check('long lines are cut, and kept on disk', short and len(short) < 1600 and 'next' in short and pathlib.Path(cutlog).read_text() == line, short)
+check('progress bars and colours go', tidied('./get.sh', ''.join(f'\r{i}%' for i in range(2000)) + '\rdone\n\x1b[32mok\x1b[0m\n') == '\rdone\nok\n'.replace('\r', ''))
+check('ordinary output is left alone', tidied('git log', ''.join(f'commit {i} did something\n' for i in range(400))) is None)
+check('short output is left alone', tidied('./poll.sh', 'x\n' * 100) is None)
+check('tidy can be turned off', tidied('./poll.sh', rep, CLAUDE_PLUGIN_OPTION_TIDY='false') is None)
+check('text outside English survives', 'naïve 日本 ✓' in (tidied('./poll.sh', 'naïve 日本 ✓\n' + rep) or ''))
+
+# guard: data files, and cat
+(repo / 'events.csv').write_text('a,b\n' * 40000)
+(repo / 'small.csv').write_text('a,b\n' * 400)
+b = before(str(repo / 'events.csv'), tool='Read')
+check('a big data file is searched, not read', b and 'data file' in b['permissionDecisionReason'], b)
+check('a second try reads it', before(str(repo / 'events.csv'), tool='Read') is None)
+check('a small one is just read', before(str(repo / 'small.csv'), tool='Read') is None)
+b = before('cat events.csv')
+check('cat counts as reading', b and 'data file' in b['permissionDecisionReason'], b)
+check('cat into something else is fine', before('cat events.csv | wc -l') is None)
+
+# start: the warning before a big resume is for the person
+def start(**f):
+    r = subprocess.run(['perl', SAVER, 'start'], input=json.dumps({'hook_event_name': 'SessionStart', **f}), capture_output=True, encoding='utf-8', env={**os.environ, 'CLAUDE_PLUGIN_DATA': str(data)})
+    return json.loads(r.stdout)
+
+
+old = {'source': 'resume', 'context_tokens': 182000, 'prompt_cache_likely_expired': True, 'estimated_cache_write_usd': 1.137}
+s = start(**old)
+check('a big cold resume is announced with its price', '182k tokens' in s.get('systemMessage', '') and '$1.14' in s['systemMessage'], s)
+check('Claude still gets its two lines', 'additionalContext' in s['hookSpecificOutput'])
+for k, v in (('source', 'startup'), ('context_tokens', 20000), ('prompt_cache_likely_expired', False)):
+    check(f'no warning with {k}={v}', 'systemMessage' not in start(**{**old, k: v}))
+
+# usage: from Claude Code's own logs
+logs = tmp / 'config/projects/p'
+logs.mkdir(parents=True)
+stamp = time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime())
+def msg(i, tool, inp): return {'type': 'assistant', 'message': {'id': f'msg_{i}', 'content': [{'type': 'tool_use', 'id': f'toolu_{i}', 'name': tool, 'input': inp}], 'usage': {'input_tokens': 0, 'cache_creation_input_tokens': 1000, 'cache_read_input_tokens': 99000, 'output_tokens': 10}}, 'timestamp': stamp}
+def res(i, content, when=stamp): return {'type': 'user', 'message': {'role': 'user', 'content': [{'tool_use_id': f'toolu_{i}', 'type': 'tool_result', 'content': content}]}, 'timestamp': when, 'toolUseResult': {'stdout': content}}
+rowsl = [msg(1, 'Bash', {'command': 'npm  test "a b"'}), msg(1, 'Bash', {'command': 'npm test'}), res(1, 'x' * 40000), msg(2, 'mcp__linear__list', {'q': 1}), res(2, [{'type': 'text', 'text': 'y' * 12000}]), msg(3, 'Read', {'file_path': '/a'}), res(3, 'z' * 400)]
+(logs / 's.jsonl').write_text('\n'.join(json.dumps(r, separators=(',', ':')) for r in rowsl) + '\n{broken\n')
+def usage(*a, d='config'): return subprocess.run(['perl', SAVER, 'usage', *a], capture_output=True, encoding='utf-8', env={**os.environ, 'CLAUDE_CONFIG_DIR': str(tmp / d), 'CLAUDE_PLUGIN_DATA': str(data)}, cwd=repo)
+u = usage()
+check('usage counts sessions and requests once', '1 session and 3 requests' in u.stdout and '100k tokens on average' in u.stdout and u.stderr == '', u.stdout + u.stderr)
+check('usage adds up what each tool returned, once', '| Bash | 10k | 76% | 1 |' in u.stdout and '| linear (MCP) | 3k | 23% | 1 |' in u.stdout, u.stdout)
+check('usage names the biggest result', '10k tokens: Bash' in u.stdout and '/clear' in u.stdout, u.stdout)
+check('usage with no logs', 'No Claude Code sessions' in usage(d='nothing').stdout)
+
 # report, and rubbish
 before(log, tool='Read')
 rep = subprocess.run(['perl', SAVER, 'report'], capture_output=True, encoding='utf-8', env={**os.environ, 'CLAUDE_PLUGIN_DATA': str(data)}).stdout
 rows = [r.split('\t') for r in (data / 'saved.tsv').read_text().splitlines()]
-want = sum(int(r[2]) for r in rows if r[1] in ('short', 'skip')) - len(long)
+want = sum(int(r[2]) for r in rows if r[1] in ('short', 'skip', 'again', 'tidy')) - len(long)
 check('the report adds up', f'about {want // 4:,} tokens' in rep and '1 log was read in full' in rep, rep)
 check('an empty report says so', 'nothing saved yet' in subprocess.run(['perl', SAVER, 'report', '30'], capture_output=True, encoding='utf-8', env={**os.environ, 'CLAUDE_PLUGIN_DATA': str(tmp / 'none')}).stdout)
 for junk in ['', '{', '[]', 'null', '"test"', '{"tool_name":"Bash","tool_input":"npm test"}', '{"tool_name":"Bash","tool_input":{"command":["npm test"]},"tool_response":[]}', '{"tool_name":"Read","tool_input":{"file_path":"/no/yarn.lock"}}']:

@@ -6,7 +6,7 @@
     {
       "name": "yare-saver",
       "source": "./plugins/yare-saver",
-      "description": "Saves tokens and compute: shortens long output of builds and tests that passed, and skips test runs that already passed on the same code."
+      "description": "Saves tokens and compute: shortens long output, does not repeat test runs on unchanged code (even across sessions), and shows where your tokens go."
     }
   ]
 }

@@ -19,7 +19,7 @@
           {
             "type": "command",
             "command": "command -v perl >/dev/null 2>&1 || exit 0; perl \"${CLAUDE_PLUGIN_ROOT}/scripts/saver.pl\" before",
-            "timeout": 10
+            "timeout": 90
           }
         ]
       }
@@ -31,6 +31,18 @@
           {
             "type": "command",
             "command": "command -v perl >/dev/null 2>&1 || exit 0; perl \"${CLAUDE_PLUGIN_ROOT}/scripts/saver.pl\" after",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v perl >/dev/null 2>&1 || exit 0; perl \"${CLAUDE_PLUGIN_ROOT}/scripts/saver.pl\" failed",
             "timeout": 10
           }
         ]

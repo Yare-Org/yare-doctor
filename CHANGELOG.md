@@ -13,7 +13,7 @@ Did your agents get in each other's way this week? And: Linux, Windows, and a Cl
 - **Linux and WSL, and Windows in Git Bash**, from the same file.
 - **More than 70 agents** instead of 25: Antigravity (its command line tool and the app), Pi, Mistral Vibe, Rovo Dev, Amazon Q, Qoder, CodeBuddy, Letta Code, Forge, Command Code, gptme and many more, plus the adapters editors use to run Claude Code, Codex and Pi. Personal agents such as OpenClaw count when you have a chat open; their gateway is listed as a background service. The names are in one table at the top of the script, so adding one is a one-line change.
 - A program that speaks the Agent Client Protocol is pointed out when the doctor does not know it.
-- **yare-saver**, a Claude Code plugin that shortens long output of builds that passed and skips test runs that already passed on the same code: `/plugin marketplace add Yare-Org/yare-doctor`, then `/plugin install yare-saver@yare`.
+- **yare-saver**, a Claude Code plugin that shortens long output, does not repeat test runs on unchanged code (even across sessions), and shows where your tokens go: `/plugin marketplace add Yare-Org/yare-doctor`, then `/plugin install yare-saver@yare`.
 
 **Changed**
 

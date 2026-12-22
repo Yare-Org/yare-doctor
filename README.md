@@ -60,7 +60,7 @@ bash yare-doctor.sh
 
 It knows more than 70 agents, including Claude Code, Codex, Antigravity, Gemini CLI, OpenCode, Cursor's agent, Copilot, Amp, Aider, Pi, Droid, Goose and Kiro (`yare-doctor --rules` lists them all). It also points out programs that behave like a coding agent but are not on the list. If yours is missing, run `YARE_DOCTOR_AGENTS=name yare-doctor`, and please send the output of `yare-doctor capture` in an issue.
 
-## Claude Code plugin: spend fewer tokens on builds
+## Claude Code plugin: spend fewer tokens
 
 In Claude Code:
 
@@ -69,7 +69,7 @@ In Claude Code:
 /plugin install yare-saver@yare
 ```
 
-When a build or test passes, Claude reads the warnings and the ending instead of every line. When the same tests just passed and no file changed, they don't run again, even from another session. `/yare-saver:saved` shows what it saved. [How it works, and what it leaves alone](plugins/yare-saver/README.md).
+When a build or test passes, Claude reads the warnings and the ending instead of every line. When the same tests just ran and no file changed, they don't run again, even from another session. `/yare-saver:usage` shows where your tokens went, and `/yare-saver:saved` what the plugin saved. [How it works, and what it leaves alone](plugins/yare-saver/README.md).
 
 ## What it does not do
 
