@@ -1,7 +1,7 @@
 # Generated detection test: every agent x every way of launching it, plus things that merely mention an agent.
-# Usage: python3 tests/matrix.py yare-doctor.sh
+# Usage: python3 scripts/doctor-tests/matrix.py scripts/yare-doctor.sh
 import subprocess, json, sys, tempfile, os
-script = sys.argv[1] if len(sys.argv) > 1 else 'yare-doctor.sh'
+script = sys.argv[1] if len(sys.argv) > 1 else 'scripts/yare-doctor.sh'
 tmp = tempfile.mkdtemp()
 # agent -> (binary names, npm/pypi package path fragment used in node_modules or site-packages, extra real shapes)
 A = {
@@ -28,7 +28,38 @@ A = {
  'junie':       ('junie',        None),
  'jules':       ('jules',        None),
  'antigravity': ('agy',          None),
+ # npm package names and program names below were read from the published packages
+ 'pi':          ('pi',           '@earendil-works/pi-coding-agent/dist/bundle/cli.js'),
+ 'oh-my-pi':    ('omp',          '@oh-my-pi/pi-coding-agent/dist/cli.js'),
+ 'mistral-vibe':('vibe',         None),
+ 'qoder':       ('qodercli',     '@qoder-ai/qodercli/bundle/qodercli.js'),
+ 'codebuddy':   ('codebuddy',    '@tencent-ai/codebuddy-code/bin/codebuddy'),
+ 'iflow':       ('iflow',        '@iflow-ai/iflow-cli/bundle/entry.js'),
+ 'letta':       ('letta',        '@letta-ai/letta-code/dist/letta.js'),
+ 'mimo':        ('mimo',         '@mimo-ai/cli/mimo.js'),
+ 'codewhale':   ('codewhale',    'codewhale/bin/codewhale.js'),
+ 'reasonix':    ('reasonix',     'reasonix/bin/reasonix.js'),
+ 'vtcode':      ('vtcode',       'vtcode/bin/vtcode'),
+ 'freebuff':    ('freebuff',     'freebuff/index.js'),
+ 'nanocoder':   ('nanocoder',    '@nanocollective/nanocoder/dist/cli.js'),
+ 'kode':        ('kode',         '@shareai-lab/kode/cli.js'),
+ 'command-code':('commandcode',  'command-code/dist/index.mjs'),
+ 'autohand':    ('autohand',     'autohand-cli/dist/index.js'),
+ 'deepagents':  ('deepagents',   'deepagents-cli/dist/cli.js'),
+ 'neovate':     ('neovate',      '@neovate/code/dist/cli.mjs'),
+ 'dirac':       ('dirac',        'dirac-cli/dist/cli.mjs'),
+ 'tura':        ('tura',         'tura-ai/npm/tura.mjs'),
+ 'qodo':        ('qodo',         '@qodo/command/bin/qodo.js'),
+ 'gsd':         ('gsd',          'gsd-pi/dist/loader.js'),
+ 'octofriend':  ('octofriend',   'octofriend/bin/octo.sh'),
+ 'gptme':       ('gptme',        None),
+ 'ra-aid':      ('ra-aid',       None),
+ 'fast-agent':  ('fast-agent',   None),
+ 'mini-swe-agent':('mini-swe-agent', None),
+ 'strix':       ('strix',        None),
+ 'trae':        ('trae-cli',     None),
 }
+NPX = {ag: ('/'.join(p.split('/')[:2]) if p.startswith('@') else p.split('/')[0]) for ag, (b, p) in A.items() if p}
 cases = []  # (expected, command)
 H = '/Users/me'
 for ag,(b,pkg) in A.items():
@@ -45,8 +76,22 @@ for ag,(b,pkg) in A.items():
     PK={'claude':'@anthropic-ai/claude-code','codex':'@openai/codex','gemini':'@google/gemini-cli','opencode':'opencode-ai','amp':'@sourcegraph/amp','crush':'@charmland/crush','qwen':'@qwen-code/qwen-code','copilot':'@github/copilot','auggie':'@augmentcode/auggie','kilo':'@kilocode/cli'}
     sub = ' session' if ag == 'goose' else ''
     cases.append((ag, 'uvx %s%s' % (b, sub)))
-    cases.append((ag, 'npx -y %s%s' % (PK.get(ag, b), sub)))
-    cases.append((ag, 'bunx %s@latest%s' % (PK.get(ag, b), sub)))
+    cases.append((ag, 'npx -y %s%s' % (PK.get(ag, NPX.get(ag, b)), sub)))
+    cases.append((ag, 'bunx %s@latest%s' % (PK.get(ag, NPX.get(ag, b)), sub)))
+# names that other programs use too: they count only with proof
+NM = H + '/.nvm/versions/node/v22.1.0/lib/node_modules/'
+for ag, c in [
+ ('forge', 'forge'), ('forge', 'forge -p "fix it"'), ('forge', 'node ' + NM + 'forgecode/forge.js'), ('forge', 'npx -y forgecode@latest'),
+ ('every-code', 'node ' + NM + '@just-every/code/bin/coder.js'), ('every-code', 'node /opt/homebrew/bin/coder'),
+ ('command-code', 'node /opt/homebrew/bin/cmd'), ('snow-ai', 'node /opt/homebrew/bin/snow'), ('gitlab-duo', 'node /opt/homebrew/bin/duo'),
+ ('blackbox', 'node ' + NM + '@blackbox_ai/blackbox-cli/dist/index.js'), ('nova', 'node ' + NM + '@compass-ai/nova/scripts/bin-wrapper.mjs'),
+ ('qoder', 'node /opt/homebrew/bin/qoder'), ('mini-swe-agent', 'python3 ' + H + '/venv/bin/mini'), ('open-interpreter', H + '/venv/bin/python ' + H + '/venv/bin/interpreter'),
+ ('amazon-q', 'q chat'), ('amazon-q', H + '/.local/bin/qchat chat'), ('warp-oz', 'oz agent run --prompt x'), ('rovo-dev', 'acli rovodev run'),
+ ('cody', 'cody chat -m hi'), ('amp', 'node ' + NM + '@ampcode/cli/bin/amp.exe'), ('pi', 'pi --mode rpc'), ('pi', 'node ' + NM + 'pi-acp/dist/index.js'),
+ ('claude', 'node ' + NM + '@agentclientprotocol/claude-agent-acp/dist/index.js'), ('claude', '/opt/homebrew/bin/claude-agent-acp'), ('codex', 'codex-acp'),
+ ('cursor-agent', H + '/.local/bin/agent --use-system-ca ' + H + '/.local/share/cursor-agent/versions/2026.05.20-2b5dd59/index.js'),
+ ('openclaw', 'openclaw tui'), ('openclaw', 'node ' + NM + 'openclaw/openclaw.mjs agent --message hi'), ('nanobot', 'python3 ' + H + '/.local/bin/nanobot agent'),
+ ('zeroclaw', 'zeroclaw agent'), ('picoclaw', 'picoclaw agent -m hi')]: cases.append((ag, c))
 # negatives: things that mention an agent but are not a session
 neg = []
 for _ag,(b,pkg) in A.items():
@@ -63,6 +108,11 @@ for _ag,(b,pkg) in A.items():
      '/Applications/%s.app/Contents/Frameworks/%s Helper.app/Contents/MacOS/%s Helper --type=renderer' % (b.title(), b.title(), b.title()),
      'tmux new -s %s' % b, 'tmux attach -t %s' % b, 'xcodebuild -scheme %s build' % b,
     ]
+neg += ['forge build', 'forge test -vvv', 'forge script x', 'coder ssh dev', 'coder server', 'snow sql -q x', 'python3 /opt/homebrew/bin/snow sql', 'cmd.exe /c dir', 'cmd /c dir',
+ 'duo', 'nova list', 'python3 /usr/bin/nova list', 'blackbox', 'blackbox_exporter --config.file=x', 'mini', 'interpreter', 'code .', 'agent', 'ssh-agent -l', 'gpg-agent --daemon', 'mc',
+ 'python3 pi.py', 'python3 ' + H + '/src/vibe.py', 'node ' + H + '/src/strix.js', 'node ' + H + '/projects/pi/server.js', 'node ' + H + '/projects/openclaw/server.js', 'node ' + H + '/code/reasonix/index.js',
+ 'python3 ' + H + '/interpreter/main.py', 'q', 'q --help', 'q login', 'oz', 'oz whoami', 'acli jira workitem list', 'acli', 'cody auth', 'openclaw', 'openclaw gateway', 'openclaw-gateway', 'openclaw status',
+ 'nanobot gateway', 'zeroclaw daemon', 'picoclaw gateway', 'letta server', 'node ' + H + '/nanoclaw/dist/index.js']
 for c in neg: cases.append(('-', c))
 # put each case on its own age so results can be matched back
 lines = []

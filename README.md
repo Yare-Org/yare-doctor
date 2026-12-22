@@ -58,7 +58,7 @@ bash yare-doctor.sh
 
 `yare-doctor help all` lists every option, including `json`, `check` for scripts, and `redact` to hide folder names.
 
-It knows 26 coding agents, including Claude Code, Codex, Antigravity, Gemini CLI, OpenCode, Cursor's agent, Copilot, Amp and Aider. If yours is missing, run `YARE_DOCTOR_AGENTS=name yare-doctor`, and please send the output of `yare-doctor capture` in an issue.
+It knows more than 70 agents, including Claude Code, Codex, Antigravity, Gemini CLI, OpenCode, Cursor's agent, Copilot, Amp, Aider, Pi, Droid, Goose and Kiro (`yare-doctor --rules` lists them all). It also points out programs that behave like a coding agent but are not on the list. If yours is missing, run `YARE_DOCTOR_AGENTS=name yare-doctor`, and please send the output of `yare-doctor capture` in an issue.
 
 ## Claude Code plugin: spend fewer tokens on builds
 
