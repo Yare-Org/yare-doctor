@@ -35,6 +35,8 @@ jobs:
       - name: the views that read logs and folders, and a short watch
         run: |
           for v in week today edits worktrees mcp disk ports cleanup "watch 10"; do echo "== $v"; /bin/bash yare-doctor.sh $v --no-color; done
+      - name: real processes under agent names (folders, branches, ports, redact)
+        run: /bin/bash tests/live_e2e.sh yare-doctor.sh
       - name: the Claude Code plugin
         run: python3 tests/saver_test.py
   other-systems:
