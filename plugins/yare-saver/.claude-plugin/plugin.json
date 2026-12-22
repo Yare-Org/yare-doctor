@@ -1,0 +1,31 @@
+{
+  "name": "yare-saver",
+  "displayName": "Yare Saver",
+  "version": "0.1.0",
+  "description": "Saves tokens and compute: shortens the output of builds and tests that passed, and skips test runs that already passed on the same code, even in another session.",
+  "author": { "name": "Yare", "url": "https://meetyare.dev/?ref=plugin" },
+  "homepage": "https://meetyare.dev/?ref=plugin",
+  "repository": "https://github.com/Yare-Org/yare-doctor",
+  "license": "MIT",
+  "keywords": ["tokens", "usage", "tests", "builds", "parallel agents"],
+  "userConfig": {
+    "shorten": {
+      "type": "boolean",
+      "title": "Shorten long output",
+      "description": "When a build, test or install passes, Claude gets the warnings and the ending. The full log stays on your disk for 7 days.",
+      "default": true
+    },
+    "skip_repeats": {
+      "type": "boolean",
+      "title": "Skip repeated tests",
+      "description": "Do not run the same tests, lint or type check again when they passed in the last 30 minutes and no file changed since.",
+      "default": true
+    },
+    "guard": {
+      "type": "boolean",
+      "title": "Guard generated files",
+      "description": "Ask Claude to search lockfiles, minified files and source maps instead of reading them whole.",
+      "default": true
+    }
+  }
+}

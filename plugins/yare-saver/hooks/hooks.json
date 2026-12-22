@@ -1,0 +1,40 @@
+{
+  "description": "Runs when a session starts, before and after shell commands, and before a file is read",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v perl >/dev/null 2>&1 || exit 0; perl \"${CLAUDE_PLUGIN_ROOT}/scripts/saver.pl\" start",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Read",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v perl >/dev/null 2>&1 || exit 0; perl \"${CLAUDE_PLUGIN_ROOT}/scripts/saver.pl\" before",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v perl >/dev/null 2>&1 || exit 0; perl \"${CLAUDE_PLUGIN_ROOT}/scripts/saver.pl\" after",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

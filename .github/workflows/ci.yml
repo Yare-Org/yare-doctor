@@ -32,3 +32,31 @@ jobs:
           /bin/bash yare-doctor.sh --no-color > /dev/null
           /bin/bash yare-doctor.sh --json | python3 -c 'import json,sys; json.load(sys.stdin)'
           /bin/bash yare-doctor.sh --check || test $? -le 2
+      - name: the views that read logs and folders, and a short watch
+        run: |
+          for v in week today edits worktrees mcp disk ports cleanup "watch 10"; do echo "== $v"; /bin/bash yare-doctor.sh $v --no-color; done
+      - name: the Claude Code plugin
+        run: python3 tests/saver_test.py
+  other-systems:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash yare-doctor.sh --selftest --no-color
+      - run: |
+          for v in plain week mcp disk "watch 10"; do echo "== $v"; bash yare-doctor.sh $v --no-color; done
+          bash yare-doctor.sh json | python -c 'import json,sys; json.load(sys.stdin)'
+      - run: python tests/saver_test.py
+  plugin-copy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: the script inside the plugin is the released one
+        run: cmp yare-doctor.sh plugins/yare-saver/scripts/yare-doctor.sh

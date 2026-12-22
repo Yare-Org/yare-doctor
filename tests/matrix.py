@@ -1,5 +1,5 @@
 # Generated detection test: every agent x every way of launching it, plus things that merely mention an agent.
-# Usage: python3 scripts/doctor-tests/matrix.py scripts/yare-doctor.sh
+# Usage: python3 tests/matrix.py yare-doctor.sh
 import subprocess, json, sys, tempfile, os
 script = sys.argv[1] if len(sys.argv) > 1 else 'yare-doctor.sh'
 tmp = tempfile.mkdtemp()
@@ -27,6 +27,7 @@ A = {
  'grok':        ('grok',         None),
  'junie':       ('junie',        None),
  'jules':       ('jules',        None),
+ 'antigravity': ('agy',          None),
 }
 cases = []  # (expected, command)
 H = '/Users/me'
@@ -48,7 +49,7 @@ for ag,(b,pkg) in A.items():
     cases.append((ag, 'bunx %s@latest%s' % (PK.get(ag, b), sub)))
 # negatives: things that mention an agent but are not a session
 neg = []
-for ag,(b,pkg) in A.items():
+for _ag,(b,pkg) in A.items():
     neg += [
      '%s --version' % b, '%s --help' % b, '%s -h' % b, '%s login' % b, '%s logout' % b, '%s update' % b, '%s mcp list' % b,
      'tail -f /var/log/%s.log' % b, 'vim %s.md' % b, 'grep -r %s /Users/me/src' % b, 'cat /Users/me/.%s/config.toml' % b,
@@ -65,7 +66,7 @@ for ag,(b,pkg) in A.items():
 for c in neg: cases.append(('-', c))
 # put each case on its own age so results can be matched back
 lines = []
-for i,(exp,c) in enumerate(cases):
+for i,(_exp,c) in enumerate(cases):
     secs = 5000 + i * 7          # distinct, spread so no two get the same age
     et = '%02d:%02d:%02d' % (secs//3600, (secs%3600)//60, secs%60)
     lines.append('%d 1 S 0.0 1000 %s 00:00.10 %s' % (20000+i, et, c))

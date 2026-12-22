@@ -1,0 +1,12 @@
+{
+  "name": "yare",
+  "description": "Tools for people who run coding agents, by Yare",
+  "owner": { "name": "Yare" },
+  "plugins": [
+    {
+      "name": "yare-saver",
+      "source": "./plugins/yare-saver",
+      "description": "Saves tokens and compute: shortens long output of builds and tests that passed, and skips test runs that already passed on the same code."
+    }
+  ]
+}

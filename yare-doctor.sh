@@ -1,13 +1,23 @@
 #!/bin/bash
-# yare-doctor: read-only check of what your coding agents are running on this Mac.
-# Uses only `ps`, `sysctl`, `memory_pressure`, `pmset`, `df`, `sw_vers`, `vm_stat`, `ioreg`, `tmutil` (status only) and `lsof` (listing, never connecting). No network (except `curl` to upload a card's numbers when you press s under `yare-doctor card`), no files
-# written, nothing killed or changed. Early prototype helper from the Yare project. It reports; it does not claim a speed-up.
-# Works with the bash that ships with macOS (3.2).
+# yare-doctor: read-only check of what your coding agents are doing to this computer. macOS, Linux (and WSL), Windows (Git Bash).
+# It only asks questions. macOS: ps, sysctl, memory_pressure, pmset, df, sw_vers, vm_stat, ioreg, tmutil (status only) and lsof
+# (listing, never connecting). Linux: ps, df and files under /proc and /sys. Windows: one PowerShell query. `week`, `history`,
+# `today`, `edits`, `ping` and `disk` also read the logs and folders the agents keep in your home folder; `worktrees` asks git. No network (except `curl` to upload a card's numbers
+# when you press s under `yare-doctor card`), no files written, nothing killed or changed. Early prototype helper from the Yare
+# project. It reports; it does not claim a speed-up. Works with the bash that ships with macOS (3.2).
 #
 # What it does that Activity Monitor does not: it follows the parent chain of every process, so it can say which agent
-# session started what, how much of the Mac each session is holding, who is using the CPU, and what was left behind.
-VERSION="0.3.1"; RELEASED="2026-11-14"
+# session started what, how much of the machine each session is holding, who is using the CPU, and what was left behind.
+VERSION="0.4.0"; RELEASED="2026-12-22"
 set -u
+# macOS, Linux (including WSL) or Windows (in Git Bash). MACH is the word the report uses for the computer.
+WSL=0
+case "$(uname -s)" in
+  Darwin) OS=mac; MACH=Mac ;;
+  Linux) OS=linux; MACH=machine; case "$(uname -r)" in *[Mm]icrosoft*) WSL=1 ;; esac ;;
+  MINGW*|MSYS*|CYGWIN*) OS=win; MACH=PC ;;
+  *) OS=other; MACH=computer ;;
+esac
 # cron and launchd start scripts with almost no environment: make sure HOME and the system tool folders exist
 if [ -z "${HOME:-}" ]; then HOME=$(dscl . -read "/Users/$(id -un)" NFSHomeDirectory 2>/dev/null | awk '{ print $2 }'); HOME=${HOME:-/var/root}; export HOME; fi
 PATH="${PATH:-/usr/bin:/bin}:/usr/sbin:/sbin:/usr/bin:/bin"; export PATH
@@ -16,20 +26,34 @@ usage() {
   local b="" d="" x=""
   if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != dumb ]; then b=$'\033[1m'; d=$'\033[2m'; x=$'\033[0m'; fi
   cat <<EOF
-${b}yare-doctor $VERSION${x}  ${d}what are your coding agents doing to this Mac? Read-only.${x}
+${b}yare-doctor $VERSION${x}  what are your coding agents doing to this ${MACH}?
 
-${b}yare-doctor${x}            the tabbed screen (click or use the arrow keys): overview, sessions, processes, activity, findings, tree, agents
-${b}yare-doctor plain${x}      the same picture as one plain report (this is what you get when it is piped)
-${b}yare-doctor watch${x} [S]  sample for S seconds (default 60): did an agent's build overlap yours?
-${b}yare-doctor live${x}       the same, refreshing (q quits)
-${b}yare-doctor tree${x}       every process each session started, as a tree
-${b}yare-doctor why${x} PID    who started this process, and which agent session it belongs to
-${b}yare-doctor cleanup${x}    what could be closed, with the kill commands (printed, never run)
-${b}yare-doctor card${x}       your Mac's score as a small card; press s to share it as a short link
-${b}yare-doctor share${x}      add a line of counts (no paths or names) to paste in a reply;  add ${b}redact${x} to hide folder names
-${b}yare-doctor json${x}       the same data as JSON         ${b}yare-doctor help all${x}  every option (installed, html, check, snippet ...)
+  ${b}yare-doctor${x}             the screen: now, agents, processes, week, clean up (? for help)
+  ${b}yare-doctor plain${x}       the same as one text report
 
-${d}It never changes anything: nothing written, nothing stopped, no network (unless you press s to share a card). Read it first.${x}
+${b}Do they get in the way?${x}
+  ${b}yare-doctor week${x}        did your agents build at the same time this week?
+  ${b}yare-doctor today${x}       who was building when, one lane per agent
+  ${b}yare-doctor edits${x}       did two agents change the same file?
+  ${b}yare-doctor watch${x}       do their builds collide with yours? (60 seconds)
+
+${b}What is going on?${x}
+  ${b}yare-doctor ping${x}        tells you when an agent finishes
+  ${b}yare-doctor tree${x}        everything each agent started
+  ${b}yare-doctor port 3000${x}   what holds this port, and which agent started it
+  ${b}yare-doctor why 1234${x}    who started this process
+
+${b}Clean up${x}
+  ${b}yare-doctor cleanup${x}     what could be closed, with the commands
+  ${b}yare-doctor worktrees${x}   which agent worktrees can go
+  ${b}yare-doctor disk${x}        space taken by chats, logs and caches
+
+${b}Share${x}
+  ${b}yare-doctor card${x}        your ${MACH}'s score as a small card
+  ${b}yare-doctor share${x}       a line of counts to paste (add ${b}redact${x} to hide names)
+
+${d}Every option: yare-doctor help all
+Read-only: writes nothing, stops nothing, sends nothing unless you share a card.${x}
 EOF
 }
 
@@ -37,16 +61,23 @@ usage_all() {
   local b="" d="" x=""
   if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != dumb ]; then b=$'\033[1m'; d=$'\033[2m'; x=$'\033[0m'; fi
   cat <<EOF
-${b}yare-doctor $VERSION${x}  ${d}what are your coding agents doing to this Mac? Read-only.${x}
+${b}yare-doctor $VERSION${x}  ${d}what are your coding agents doing to this ${MACH}? Read-only.${x}
 
 ${b}USAGE${x}   bash yare-doctor.sh [option]
 
 ${b}LOOK${x}
   ${b}(no option)${x}      one snapshot now. Run it while your agents are working.
   ${b}--watch [SECS]${x}   sample every 5 s (default 60): how often an agent's build ran at the same time as one
-                    of yours, and how long agents squeezed a busy Mac.
+                    of yours, and how long agents squeezed a busy ${MACH}.
+  ${b}--week${x}           did your agents' builds and tests run at the same time in the last 7 days? Read from the logs Claude Code
+                    and Codex keep in your home folder. ${b}--history DAYS${x} for another period. Works with --json and --share.
+  ${b}--today${x}          who was building when since midnight, one lane per agent.   ${b}--edits [DAYS]${x}  files that two agents changed within an hour.
+  ${b}--worktrees${x}      which agent worktrees are merged and can go, and which still hold work. Asks git, changes nothing.
+  ${b}--ping${x}           a bell and a notification when Claude Code or Codex finishes its turn.   ${b}--processes${x}  CPU, memory and ports.
+  ${b}--port N${x}         what is holding this port, and which agent started it.   ${b}--ports${x}  every port agents hold open.
+  ${b}--mcp${x}            MCP servers inside agent sessions, counted by name.   ${b}--disk${x}  space taken by agents' own files.
   ${b}--live${x}           the dashboard, refreshed every 3 seconds (q quits, space pauses).
-  ${b}--sessions${x}       just the sessions table, no other sections.   ${b}--installed${x}  which coding agents are installed on this Mac (nothing is run).
+  ${b}--sessions${x}       just the sessions table, no other sections.   ${b}--installed${x}  which coding agents are installed on this ${MACH} (nothing is run).
   ${b}--tree [NAME]${x}    every process each session started, as a tree (NAME like claude#2 shows one session).
   ${b}--why PID${x}        who started this process? Its chain up to the agent session, and whether it is an agent itself.
   ${b}--cleanup${x}        what could be closed, with the exact kill commands. It only prints them; it never runs them.
@@ -54,8 +85,8 @@ ${b}LOOK${x}
 ${b}SUMMARIES${x}
   ${b}--card${x}           a small boxed summary with a health score. Press s to share it: uploads only its numbers, gives a short link.
   ${b}--awards${x}         superlatives for your sessions (the heavyweight, the marathoner, the sleeper ...).
-  ${b}--vibe${x}           how the Mac feels, in one line.   ${b}--zoo${x}  every session as the animal it behaves like.
-  ${b}--slow${x}           why the Mac may feel slow right now, and how much of it the agents are to blame for.
+  ${b}--vibe${x}           how the ${MACH} feels, in one line.   ${b}--zoo${x}  every session as the animal it behaves like.
+  ${b}--slow${x}           why the ${MACH} may feel slow right now, and how much of it the agents are to blame for.
   ${b}--compare A B${x}    what changed between two --json runs (before and after you closed something).
   ${b}--oneline${x}        one short status line, for a tmux or shell prompt status bar (fast).
 
@@ -72,14 +103,14 @@ ${b}SHARE${x}
   ${b}--share${x}          add one line of counts (no paths, user names or commands) to paste in a reply.
   ${b}--redact${x}         hide folder names, branch names, helper names and leftover commands so the whole report can be pasted.
   ${b}--html${x}           the report as one self-contained web page (yare-doctor.sh --html > report.html), light and dark.
-  ${b}--snippet${x} KIND   config to paste so the doctor runs on its own: launchd, cron, tmux, zsh or statusline. It prints; it installs nothing.
+  ${b}--snippet${x} KIND   config to paste so the doctor runs on its own: launchd, systemd, cron, tmux, zsh or statusline. It prints; it installs nothing.
   ${b}--md${x}             plain text inside a code fence, ready for an issue, chat or post.   ${b}--ascii${x}  no special characters.
   ${b}--light${x}          darker colours for a light terminal background (or set YARE_DOCTOR_THEME=light).
 
 ${b}TRUST${x}
   ${b}--capture${x}        the process list with arguments trimmed, for a bug report. ${b}--from FILE${x} replays it on any machine.
   ${b}--rules${x}          every rule and threshold the tool uses: what counts as an agent, what makes a finding.
-  ${b}--selftest${x}       does every part work on this Mac? Detection fixtures and live checks, PASS or FAIL for each.
+  ${b}--selftest${x}       does every part work on this ${MACH}? Detection fixtures and live checks, PASS or FAIL for each.
   ${b}--checksum${x}       this file's sha256, to compare with the one in the GitHub release notes.
   ${b}--no-color${x}       plain text (also automatic when piped, or when NO_COLOR is set).  ${b}--version${x}
 
@@ -87,13 +118,14 @@ ${d}It never changes anything: nothing written, nothing stopped, no network (unl
 EOF
 }
 
+KILL="kill"; if [ "$OS" = win ]; then KILL="powershell Stop-Process -Id"; fi; WINB=; HIST_DAYS=7; PORT_NO=
 MODE=snapshot; PLAIN=0; FORCE_TABS=0; HTML=0; SNIP=; NOTIFY=0; WATCH_SECS=60; SHARE=0; JSON=0; INTERVAL=5; REDACT=0; WHY_PID=; COLOR=auto; TREE_LABEL=; COMPL_SHELL=; WANT_TREE=0; MD=0; ASCII=0; THEME=${YARE_DOCTOR_THEME:-dark}; FROM_FILE=; FIXTURE=0; CMP_A=; CMP_B=; LIMIT_MEM=0; LIMIT_CPU=0; LIMIT_SESS=0
 while [ $# -gt 0 ]; do
   # plain words work like the options: yare-doctor watch 60, tree, why 1234, share redact, json ...
   case $1 in
     help) if [ "${2:-}" = all ]; then usage_all; else usage; fi; exit 0 ;;
     ui) set -- --tabs "${@:2}" ;;
-    watch|live|tree|why|cleanup|share|redact|json|sessions|installed|check|card|awards|zoo|vibe|slow|compare|rules|selftest|version|license|capture|html|snippet|completions|prom|oneline|checksum|notify|plain|tabs) set -- "--$1" "${@:2}" ;;
+    watch|live|tree|why|cleanup|share|redact|json|sessions|installed|check|card|awards|zoo|vibe|slow|compare|rules|selftest|version|license|capture|html|snippet|completions|prom|oneline|checksum|notify|plain|tabs|disk|ports|mcp|week|history|port|today|edits|worktrees|ping|processes) set -- "--$1" "${@:2}" ;;
   esac
   case $1 in
     --help-all|--all) usage_all; exit 0 ;;
@@ -111,6 +143,17 @@ while [ $# -gt 0 ]; do
     --notify) NOTIFY=1 ;;
     --html) HTML=1; COLOR=0; ASCII=0 ;;
     --snippet) MODE=snippet; SNIP=${2:-}; if [ $# -ge 2 ]; then shift; fi ;;
+    --week) MODE=history; HIST_DAYS=7 ;;
+    --history) MODE=history; if [[ ${2:-} =~ ^[0-9]{1,3}$ ]] && (( 10#$2 > 0 )); then HIST_DAYS=$((10#$2)); shift; else HIST_DAYS=30; fi ;;
+    --today) MODE=today ;;
+    --edits) MODE=edits; if [[ ${2:-} =~ ^[0-9]{1,3}$ ]] && (( 10#$2 > 0 )); then HIST_DAYS=$((10#$2)); shift; else HIST_DAYS=1; fi ;;
+    --worktrees) MODE=worktrees ;;
+    --ping) MODE=ping ;;
+    --processes) MODE=processes ;;
+    --disk) MODE=disk ;;
+    --ports) MODE=ports ;;
+    --port) MODE=port; if [[ ${2:-} =~ ^[0-9]{1,5}$ ]]; then PORT_NO=$((10#$2)); shift; else echo "port needs a number, for example: yare-doctor port 3000" >&2; exit 2; fi ;;
+    --mcp) MODE=mcp ;;
     --sessions) MODE=sessions ;;
     --zoo) MODE=zoo ;;
     --slow) MODE=slow ;;
@@ -141,6 +184,7 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+if (( JSON )); then case $MODE in today|edits|worktrees|ping|processes) echo "json does not work with $MODE" >&2; exit 2 ;; esac; fi
 # plain `yare-doctor` in a terminal opens the tabbed screen; piped, with another view option, or with `plain`, it prints the report
 if [ "$MODE" = snapshot ] && (( ! JSON && ! MD && ! HTML && ! SHARE )) && [ -t 0 ] && [ -t 1 ] && [ "${TERM:-dumb}" != dumb ]; then
   if (( FORCE_TABS )); then MODE="tabs"
@@ -149,8 +193,14 @@ fi
 if (( WATCH_SECS < 10 )); then WATCH_SECS=10; fi
 if (( WATCH_SECS > 3600 )); then WATCH_SECS=3600; fi
 
-CPUS=$(sysctl -n hw.ncpu 2>/dev/null || echo "?")
-MEM_GB=$(( $(sysctl -n hw.memsize 2>/dev/null || echo 0) / 1073741824 ))
+if [ "$OS" = mac ]; then
+  CPUS=$(sysctl -n hw.ncpu 2>/dev/null || echo "?")
+  MEM_GB=$(( $(sysctl -n hw.memsize 2>/dev/null || echo 0) / 1073741824 ))
+else
+  CPUS=$(nproc 2>/dev/null || echo "${NUMBER_OF_PROCESSORS:-?}")
+  MEM_GB=$(awk '$1 == "MemTotal:" { printf "%.0f", $2 / 1048576 }' /proc/meminfo 2>/dev/null); MEM_GB=${MEM_GB:-0}   # rounded: Linux keeps a little for itself
+  HZ=$(getconf CLK_TCK 2>/dev/null || echo 100)
+fi
 CORES=$CPUS; [[ $CORES =~ ^[0-9]+$ ]] || CORES=1
 TAB=$'\t'
 
@@ -179,18 +229,62 @@ TAB=$'\t'
 #   SVC agent pid age memMB                                an agent running as a background service (hermes gateway, a daemon): listed, not a session
 real_procs() { ps -axww -o pid=,ppid=,stat=,pcpu=,rss=,etime=,time=,command= 2>/dev/null; }
 procs() { if [ -n "$FROM_FILE" ]; then cat "$FROM_FILE"; else real_procs; fi; }
+# How a build or test is recognised from its command line. Shared by the live scan and by the history.
+BUILDLIB='
+  function base(s,   n, a) { n = split(s, a, "/"); return a[n] }
+  function stripext(s) { sub(/\.(js|mjs|cjs|ts|py|rb|jar|exe)$/, "", s); return s }
+  function isinterp(b) { return b ~ /^(node|nodejs|bun|deno|python|python2|python3|python[0-9]+\.[0-9]+|ruby|uv|uvx|npx|bunx|pnpm|pnpx|yarn|tsx|ts-node|java|perl)$/ }
+  # the executable of a command line: the first word, or the file inside an app bundle (bundle names can contain spaces)
+  function exe0(low,   i, r, t) {
+    i = index(low, ".app/contents/")
+    if (i && substr(low, i + 14, 6) != "macos/") { r = substr(low, i + 14); split(r, t, " "); return t[1] }
+    split(low, t, " "); return t[1]
+  }
+  function progname(low,   t, n, i, b) {
+    n = split(low, t, " "); b = base(exe0(low))
+    if (!isinterp(b)) return b
+    for (i = 2; i <= n; i++) {
+      if (t[i] == "-m" && (i + 1) <= n) return stripext(base(t[i + 1]))
+      if (substr(t[i], 1, 1) != "-") return stripext(base(t[i]))
+    }
+    return b
+  }
+  # 1 = a build or test, 2 = something that runs one (npm test): counted only when what it runs is not recognised itself
+  function isbuild(low,   b, watch, w, rest) {
+    b = progname(low)
+    watch = (low ~ / (dev|serve|start|--watch|--watchall|-w|--serve|--hot)( |$)/)
+    split(low, w, " "); rest = substr(low, length(w[1]) + 2); w[1] = base(w[1])
+    if (w[1] == "node" && base(w[2]) ~ /^(npm|npm-cli\.js|pnpm|pnpm\.cjs|yarn|yarn\.js)$/) { rest = substr(rest, length(w[2]) + 2); w[1] = "npm" }
+    if (w[1] ~ /^(npm|pnpm|yarn|bun|deno)$/ && rest ~ /^((run|run-script|task) )?(test|build|typecheck|type-check|lint|check)([:.][a-z0-9:._-]*)?( |$)/) return watch ? 0 : 2
+    if (w[1] ~ /^(uv|poetry|pipenv)$/ && rest ~ /^run [a-z]/) return isbuild(substr(rest, 5)) ? 2 : 0
+    if (w[1] == "xcrun") return isbuild(rest) ? 2 : 0
+    if (w[1] == "docker") return (rest ~ /^((buildx|compose) )?build( |$)/) ? 1 : 0
+    if (w[1] == "swift" || w[1] == "dotnet" || w[1] == "zig" || w[1] == "bazel" || w[1] == "bazelisk" || w[1] == "mix") return (rest ~ /^(build|test|publish|compile)( |$)/ && !watch) ? 1 : 0
+    if (b ~ /^(ctest|rspec|phpunit|eslint|mypy|javac|kotlinc|gotestsum|tox|nox)$/) return watch ? 0 : 1
+    if (b ~ /^(clang|clang\+\+|cc1|swiftc|swift-frontend|swift-build|rustc|xcodebuild|make|ninja|ld|gcc|g\+\+|cmake)$/) return 1
+    if (b ~ /^(tsc|webpack|esbuild|vite|rollup|parcel|turbo|next)$/) { if (b == "next" || b == "vite") return (low ~ / build( |$)/) ? 1 : 0; return watch ? 0 : 1 }
+    if (b == "cargo") return (low ~ / (build|test|check|clippy|bench|doc|install)( |$)/) ? 1 : 0
+    if (b == "gradle" || b == "gradlew" || b == "mvn") return watch ? 0 : 1
+    if (b ~ /^(xctest|swift-test|swiftpm-testing-helper|pytest|py\.test|jest|vitest|mocha|playwright|cypress)$/) return watch ? 0 : 1
+    if (b == "go") return (low ~ / (build|test|vet|install)( |$)/) ? 1 : 0
+    return 0
+  }
+'
 SAMPLE_GAP=0.7; INSTANT=1
 if [ -n "$FROM_FILE" ]; then INSTANT=0; fi   # a saved list has no second sample: use the CPU figures in it
-now() { perl -MTime::HiRes=time -e 'printf "%.3f", time' 2>/dev/null || date +%s; }
+now() { if [ -n "${EPOCHREALTIME:-}" ]; then echo "${EPOCHREALTIME/,/.}"; return; fi; perl -MTime::HiRes=time -e 'printf "%.3f", time' 2>/dev/null || date +%s; }
 # CPU is measured, not read from ps: ps %cpu on macOS is an average that lags (a process that just got busy still shows
 # a few percent). Two snapshots of every process's cumulative CPU time, SAMPLE_GAP seconds apart, give the real current load.
 first_snapshot() { ps -axo pid=,time= 2>/dev/null; }
 scan() {
-  local first="" t0="" t1="" dt=0 second
-  if (( INSTANT )); then first=$(first_snapshot); t0=$(now); sleep "$SAMPLE_GAP"; fi
+  local first="" t0="" t1="" dt=0 second="" self=$$
+  if [ "$OS" = win ]; then self=$(cat "/proc/$$/winpid" 2>/dev/null || echo 0); fi
+  if [ -n "$FROM_FILE" ]; then self=0; fi   # in a saved list, the process with our number is somebody else
+  if (( INSTANT )); then first=$(first_snapshot); if [ -n "$first" ]; then t0=$(now); sleep "$SAMPLE_GAP"; fi; fi
   t1=$(now); second=$(procs)
-  if (( INSTANT )); then dt=$(awk -v a="$t0" -v b="$t1" -v g="$SAMPLE_GAP" 'BEGIN { d = b - a; if (d < 0.3) d = g; printf "%.3f", d }'); fi
-  { if (( INSTANT )); then printf '%s\n' "$first" | awk '{ print "T0 " $1 " " $2 }'; fi; printf '%s\n' "$second"; } | awk -v EXTRA="$(printf ',%s,' "${YARE_DOCTOR_AGENTS:-}" | tr 'A-Z ' 'a-z,' | tr -cd 'a-z0-9._,-' | tr -s ',')" -v dt="$dt" -v SELF=$$ -v TREE="${WANT_TREE:-0}" '
+  if (( INSTANT )) && [ -n "$first" ]; then dt=$(awk -v a="$t0" -v b="$t1" -v g="$SAMPLE_GAP" 'BEGIN { d = b - a; if (d < 0.3) d = g; printf "%.3f", d }')
+  elif (( INSTANT )); then dt=$(echo "$second" | awk '$1 == "@dt" { print $2; exit }'); fi   # Windows takes both readings itself
+  { if [ -n "$first" ]; then printf '%s\n' "$first" | awk '{ print "T0 " $1 " " $2 }'; fi; printf '%s\n' "$second"; } | awk -v EXTRA="$(printf ',%s,' "${YARE_DOCTOR_AGENTS:-}" | tr 'A-Z ' 'a-z,' | tr -cd 'a-z0-9._,-' | tr -s ',')" -v dt="${dt:-0}" -v SELF="$self" -v OS="$OS" -v TREE="${WANT_TREE:-0}" "$BUILDLIB"'
   function etsecs(t,   d, x, p, n) {
     d = 0
     if (index(t, "-")) { split(t, x, "-"); d = x[1]; t = x[2] }
@@ -205,7 +299,6 @@ scan() {
     if (n == 2) return p[1]*60 + p[2]
     return p[1] + 0
   }
-  function base(s,   n, a) { n = split(s, a, "/"); return a[n] }
   function ago(v) { if (v < 0) return "-"; if (v < 5) return "now"; if (v < 60) return sprintf("%ds ago", v); if (v < 3600) return sprintf("%dm ago", v / 60); return sprintf("%dh ago", v / 3600) }
   function human(s,   d, h, m) {
     d = int(s / 86400); h = int((s % 86400) / 3600); m = int((s % 3600) / 60)
@@ -217,8 +310,6 @@ scan() {
   # An agent is recognised by its program name, or, for tools that run on an interpreter (node, python, bun, uv ...), by the
   # script it runs. Desktop apps (their Contents/MacOS binary) are hosts, not agents. Subcommands that are not a working
   # session (--version, login, mcp, update ...) are ignored. See --rules for the full list.
-  function stripext(s) { sub(/\.(js|mjs|cjs|ts|py|rb|jar|exe)$/, "", s); return s }
-  function isinterp(b) { return b ~ /^(node|nodejs|bun|deno|python|python2|python3|python[0-9]+\.[0-9]+|ruby|uv|uvx|npx|bunx|pnpm|pnpx|yarn|tsx|ts-node|java|perl)$/ }
   function canon(b) {
     if (EXTRA != "" && index(EXTRA, "," b ",")) return b
     if (b == "claude" || b == "claude-code") return "claude"
@@ -227,6 +318,7 @@ scan() {
     if (b == "qwen" || b == "qwen-code") return "qwen"
     if (b == "kiro" || b == "kiro-cli") return "kiro-cli"
     if (b == "kilo" || b == "kilocode") return "kilo"
+    if (b == "agy" || b == "antigravity-cli") return "antigravity"
     if (b == "opencode" || b == "aider" || b == "cursor-agent" || b == "amp" || b == "goose" || b == "crush" || b == "droid" || b == "copilot" || b == "hermes" || b == "auggie" || b == "cline" || b == "plandex" || b == "openhands" || b == "kimi" || b == "devin" || b == "grok" || b == "junie" || b == "jules") return b
     return ""
   }
@@ -244,12 +336,6 @@ scan() {
     if (low ~ /@kilocode\/cli/) return "kilo"
     if (low ~ /\.hermes\/hermes-agent|hermes_cli/) return "hermes"
     return ""
-  }
-  # the executable of a command line: the first word, or the file inside an app bundle (bundle names can contain spaces)
-  function exe0(low,   i, r, t) {
-    i = index(low, ".app/contents/")
-    if (i && substr(low, i + 14, 6) != "macos/") { r = substr(low, i + 14); split(r, t, " "); return t[1] }
-    split(low, t, " "); return t[1]
   }
   # agents started by their full install path (argv[0] is a version folder or an install directory, not the word "claude")
   function exeagent(e) {
@@ -312,35 +398,37 @@ scan() {
       a = canon(stripext(base(tok)))
       if (a == "") a = pkgagent(tok)
     } else { a = canon(stripext(b)); k = 1; if (a == "") a = exeagent(exe0(low)) }
+    # what the Antigravity app talks to: agy --hub now, language_server in older versions (Windsurf has one of those too)
+    if (a == "" && b ~ /^language_server/ && low ~ / --app_data_dir[ =]antigravity/) a = "antigravity"
     if (a == "") return ""
     if (daemonargs(low)) return svcmark(a)
     w = t[k + 1]
     if (nonsession(w)) return ""
     if (servicecmd(w)) return svcmark(a)
+    if (a == "antigravity" && w ~ /^(changelog|models|agents|agentview|usage|conversations)$/) return ""
+    if (a == "antigravity" && w ~ /^(server|remote-control)$/) return svcmark(a)
     if (a == "goose" && w !~ /^(session|run|web|acp)$/) return ""
     if (a == "hermes" && low !~ /hermes-agent|\.hermes\/|hermes_cli/) return ""
     return a
   }
   # the program a command line runs: the script for an interpreter (node .../tsc, python -m pytest), otherwise the file name
-  function progname(low,   t, n, i, b) {
-    n = split(low, t, " "); b = base(exe0(low))
-    if (!isinterp(b)) return b
-    for (i = 2; i <= n; i++) {
-      if (t[i] == "-m" && (i + 1) <= n) return stripext(base(t[i + 1]))
-      if (substr(t[i], 1, 1) != "-") return stripext(base(t[i]))
-    }
+  # the name people know a program by: "jest" for node .../jest/bin/jest.js, "next" for node .../next/dist/bin/index.js, "npm test"
+  function niceprog(cmd, low,   b, t, n, i, j, p, m) {
+    b = base(exe0(low)); if (!isinterp(b) && b != "npm") return appname(cmd)
+    if (b ~ /^(npm|pnpm|yarn|bun|deno|uv|npx|bunx|uvx|pnpx)$/) return short(cmd)
+    b = progname(low); if (b !~ /^(index|cli|main|server|start|run|app|bin|__main__)$/) return b
+    n = split(low, t, " ")
+    for (i = 2; i <= n; i++) if (stripext(base(t[i])) == b) { m = split(t[i], p, "/"); for (j = m - 1; j > 0; j--) if (p[j] != "" && p[j] !~ /^(dist|build|src|bin|lib|out|cjs|esm|node_modules|\\.bin)$/) return p[j]; break }
     return b
   }
-  function isbuild(low,   b, watch) {
-    b = progname(low)
-    watch = (low ~ / (dev|serve|start|--watch|--watchall|-w|--serve|--hot)( |$)/)
-    if (b ~ /^(clang|clang\+\+|cc1|swiftc|swift-frontend|swift-build|rustc|xcodebuild|make|ninja|ld|gcc|g\+\+|cmake)$/) return 1
-    if (b ~ /^(tsc|webpack|esbuild|vite|rollup|parcel|turbo|next)$/) { if (b == "next" || b == "vite") return (low ~ / build( |$)/) ? 1 : 0; return watch ? 0 : 1 }
-    if (b == "cargo") return (low ~ / (build|test|check|clippy|bench|doc|install)( |$)/) ? 1 : 0
-    if (b == "gradle" || b == "gradlew" || b == "mvn") return watch ? 0 : 1
-    if (b ~ /^(xctest|swift-test|swiftpm-testing-helper|pytest|py\.test|jest|vitest|mocha|playwright|cypress)$/) return watch ? 0 : 1
-    if (b == "go") return (low ~ / (build|test|vet|install)( |$)/) ? 1 : 0
-    return 0
+  function mcpname(low,   t, n, i, j, p, m, x) { # the package an MCP server comes from, out of its command line
+    n = split(low, t, " ")
+    for (i = 1; i <= n; i++) {
+      if (t[i] !~ /mcp|modelcontextprotocol/ || t[i] ~ /^-/) continue
+      m = split(t[i], p, "/")
+      for (j = m; j > 0; j--) { x = stripext(p[j]); sub(/@[^@]*$/, "", x); if (x ~ /mcp/) return x; if (p[j] ~ /modelcontextprotocol/ && j < m) { x = p[j + 1]; sub(/@.*/, "", x); return x } }
+    }
+    return progname(low)
   }
   function short(c,   i, t, k, n, r) {
     i = index(c, ".app/Contents/MacOS/"); if (i) return appname(c)
@@ -363,13 +451,21 @@ scan() {
     l = tolower(nm)
     if (l ~ /^iterm/) return "iTerm"
     if (l == "terminal") return "Terminal"
-    if (l == "ghostty" || l == "warp" || l == "alacritty" || l == "kitty" || l == "wezterm" || l == "hyper" || l == "tabby" || l == "rio" || l == "zed" || l == "cursor" || l == "windsurf" || l == "xcode" || l == "conductor") return toupper(substr(nm, 1, 1)) substr(nm, 2)
+    if (l == "ghostty" || l == "warp" || l == "alacritty" || l == "kitty" || l == "wezterm" || l == "hyper" || l == "tabby" || l == "rio" || l == "zed" || l == "cursor" || l == "windsurf" || l == "xcode" || l == "conductor" || l == "antigravity") return toupper(substr(nm, 1, 1)) substr(nm, 2)
     if (l ~ /^(visual studio code|vscodium|vs code)/ || l == "code" || l ~ /^code - /) return "VS Code"
     if (l ~ /^codex/) return "Codex"
     if (l ~ /^claude/) return "Claude"
     if (l ~ /^t3 code/) return "T3 Code"
     if (l ~ /^(intellij|idea|pycharm|webstorm|clion|goland|rider|phpstorm|rubymine|datagrip|android studio|studio|fleet|appcode|rustrover|aqua|dataspell|writerside)/) return "JetBrains"
     return nm
+  }
+  # Terminals and editors that are not a macOS bundle: the program name says which app it is
+  function apphost(l) {
+    if (l ~ /^(gnome-terminal-server|gnome-terminal-|ptyxis|ptyxis-agent|kgx|konsole|xterm|foot|footserver|tilix|terminator|xfce4-terminal|st|urxvt|alacritty|kitty|ghostty|wezterm-gui|rio|warp|warp-terminal|mintty)$/) { sub(/^gnome-terminal.*/, "Terminal", l); sub(/^ptyxis.*/, "Ptyxis", l); sub(/-(gui|terminal)$/, "", l); return toupper(substr(l, 1, 1)) substr(l, 2) }
+    if (l == "windowsterminal") return "Terminal"
+    if (l ~ /^(code|code-insiders|codium|cursor|windsurf|zed|zed-editor|conductor|antigravity)$/) return hostcanon(l == "codium" ? "vscodium" : (l == "code-insiders") ? "code" : (l == "zed-editor") ? "zed" : l)
+    if (l ~ /^(idea|idea64|pycharm|pycharm64|webstorm|webstorm64|clion|clion64|goland|goland64|rider|rider64|phpstorm|phpstorm64|rubymine|rubymine64|rustrover|rustrover64|studio|studio64)$/) return "JetBrains"
+    return ""
   }
   function hostof(pid,   q, s, e, l) {
     q = P[pid]
@@ -379,6 +475,7 @@ scan() {
       if (l ~ /^(tmux|screen|zellij)$/) return l
       if (l == "sshd" || l == "sshd-session") return "ssh"
       if (index(CMD[q], ".app/Contents/MacOS/") && l !~ /helper|renderer|gpu|plugin/) return hostcanon(e)
+      if (OS != "mac" && apphost(l) != "") return apphost(l)
       q = P[q]
     }
     if (P[pid] == 1) return "background"
@@ -392,6 +489,8 @@ scan() {
     return b
   }
   $1 == "T0" { t0[$2] = cpusecs($3); next }
+  $1 ~ /^@[a-z]+$/ { printf "SYS\t%s\t%s\n", substr($1, 2), substr($0, length($1) + 2); next }
+  NF < 8 { next }
   {
     cmd = ""
     for (i = 8; i <= NF; i++) cmd = cmd (i > 8 ? " " : "") $i
@@ -457,6 +556,7 @@ scan() {
       if (r == "" || pid == r || (pid in HELP)) continue
       if (low ~ /(^|[ \/@._-])mcp([ \/@._-]|$)|modelcontextprotocol|playwright-mcp/ && agentname(low) == "" && progname(low) !~ /^-?(sh|bash|zsh|fish|dash|env|npm|npx)$/) MCPP[pid] = 1
     }
+    if (TREE + 0) for (pid in MCPP) printf "MCPX\t%s\t%s\t%s\t%d\t%s\n", pid, P[pid], LABEL[ROOT[pid]], R[pid] / 1024, mcpname(LOW[pid])
     # agents we do not recognise: a process outside every session that starts MCP servers (found by walking up from the server past
     # shells and npm), or that runs with an agent-style flag. They are listed so they can be added (YARE_DOCTOR_AGENTS) or reported.
     for (pid in n) {
@@ -498,6 +598,10 @@ scan() {
     printf "TOT\t%.1f\t%d\t%.1f\t%d\t%d\t%.1f\n", allcpu, allmem, agcpu, agmem, np, ucpu
     for (i = 1; i <= nroots; i++) { r = roots[i]; if (TOPANC[r] in appset) scs[TOPANC[r]] += scpu[r] }
     for (a in appset) printf "HOSTAPP\t%s\t%s\t%.1f\t%d\t%d\t%d\t%.1f\n", ((appname_of[a] != "-") ? appname_of[a] : appname(CMD[a])), a, acpu[a], amem[a], anp[a], appsess[a], scs[a]
+    # builds first: the session lines below say how many each one has
+    for (pid in n) if (!(pid in HELP) && (bk = isbuild(LOW[pid]))) BLD[pid] = bk
+    for (pid in BLD) { q = P[pid]; for (hop = 0; hop < 40 && (q in n); hop++) { if ((q in BLD) && BLD[q] == 2) BLD[q] = 0; q = P[q] } }
+    for (pid in BLD) if (BLD[pid] && ROOT[pid] != "") sb[ROOT[pid]]++
     for (i = 1; i <= nroots; i++) {
       r = roots[i]
       forgot = (etsecs(E[r]) > 43200 && scpu[r] < 0.5 && hostof(r) !~ /^(-|background)$/) ? 1 : 0
@@ -507,15 +611,15 @@ scan() {
     for (pid in n) {
       owner = (ROOT[pid] != "") ? LABEL[ROOT[pid]] : "-"
       if (C[pid] >= 1.0) printf "TOP\t%s\t%s\t%.1f\t%d\t%s\n", pid, owner, C[pid], R[pid] / 1024, appname(CMD[pid])
-      if (R[pid] / 1024 >= 300) printf "MEM\t%s\t%s\t%d\t%s\n", pid, owner, R[pid] / 1024, appname(CMD[pid])
+      if (R[pid] / 1024 >= 300) printf "MEM\t%s\t%s\t%d\t%s\t%.1f\n", pid, owner, R[pid] / 1024, appname(CMD[pid]), C[pid]
     }
 
     for (pid in n) {
-      if ((pid in HELP) || !isbuild(LOW[pid])) continue
+      if (!(pid in BLD) || !BLD[pid]) continue
       ow = (ROOT[pid] != "") ? "agent" : "own"
-      bc[ow]++; bcpu[ow] += C[pid]; if (ROOT[pid] != "") sb[ROOT[pid]]++
+      bc[ow]++; bcpu[ow] += C[pid]
       bage = etsecs(E[pid]); bown = (ROOT[pid] != "") ? LABEL[ROOT[pid]] : "-"; split(LOW[pid], bt, " ")
-      printf "BLIST\t%s\t%s\t%.1f\t%d\t%s\t%s\n", pid, bown, C[pid], bage, human(bage), appname(CMD[pid])
+      printf "BLIST\t%s\t%s\t%.1f\t%d\t%s\t%s\n", pid, bown, C[pid], bage, human(bage), niceprog(CMD[pid], LOW[pid])
       if (bage > 900 && C[pid] < 0.5 && base(bt[1]) ~ /^(clang|clang\+\+|cc1|swiftc|swift-frontend|rustc|tsc|ld|esbuild)$/) printf "HUNG\t%s\t%s\t%s\t%s\n", pid, bown, human(bage), appname(CMD[pid])
     }
     printf "BUILD\tagent\t%d\t%.1f\n", bc["agent"], bcpu["agent"]
@@ -524,7 +628,7 @@ scan() {
     for (pid in n) {
       low = LOW[pid]
       if (pid in HELP) continue
-      if (P[pid] == 1 && !(pid in AG) && low !~ /^\/(system|usr|library)\// && ((low ~ /(mcp|claude|codex|opencode|gemini|aider)/ && low ~ /(node|python|bun|deno|uvx|npx|mcp)/ && low !~ /\.app\/contents\/macos\//) || low ~ /(--remote-debugging|--headless|playwright|puppeteer|chromedriver|geckodriver|chrome-for-testing|tsserver|typescript-language-server|sourcekit-lsp|pyright|rust-analyzer|gopls|esbuild --service|next dev|next-server|storybook|webpack serve|vite)/ || low ~ /\.claude\/shell-snapshots\/|(^|[ \/])(pytest|py\.test|jest|vitest|mocha)( |$)/)) {
+      if (P[pid] == 1 && !(pid in AG) && ST[pid] !~ /V/ && low !~ (OS == "mac" ? "^/(system|usr|library)/" : "^/usr/(lib/systemd|libexec|sbin)/") && ((low ~ /(mcp|claude|codex|opencode|gemini|aider)/ && low ~ /(node|python|bun|deno|uvx|npx|mcp)/ && low !~ /\.app\/contents\/macos\//) || low ~ /(--remote-debugging|--headless|playwright|puppeteer|chromedriver|geckodriver|chrome-for-testing|tsserver|typescript-language-server|sourcekit-lsp|pyright|rust-analyzer|gopls|esbuild --service|next dev|next-server|storybook|webpack serve|vite)/ || low ~ /\.claude\/shell-snapshots\/|(^|[ \/])(pytest|py\.test|jest|vitest|mocha)( |$)/)) {
         if (etsecs(E[pid]) > 1800) { LEFTF[pid] = 1; printf "LEFT\t%s\t%s\t%d\t%s\t%s\t%s\n", pid, C[pid], R[pid] / 1024, E[pid], substr(CMD[pid], 1, 70), T[pid] }
       }
     }
@@ -552,7 +656,7 @@ scan() {
     # busy processes with no agent above them whose top-level starter is not an app or a system program: background work
     # that was started by something that has already exited (for example a dev server an agent left running)
     for (pid in n) if (ROOT[pid] == "" && C[pid] >= 25) {
-      t = TOPANC[pid]
+      t = TOPANC[pid]; if (ST[t] ~ /V/ || LOW[t] ~ /^\[|^\/usr\/lib\/|^[a-z]:\/windows\// || (OS != "mac" && apphost(tolower(exelabel(CMD[t]))) != "")) continue
       if (LOW[t] !~ /\.app\/|^\/system\/|^\/usr\/(libexec|sbin)|^\/sbin|^\/library\//) printf "DETACH\t%s\t%.1f\t%s\t%s\n", pid, C[pid], appname(CMD[pid]), appname(CMD[t])
     }
     for (gk in gc) if (gc[gk] >= 2 && gm[gk] >= 200) printf "GRP\t%s\t%d\t%d\t%.1f\t%d\n", gk, gc[gk], gm[gk], gu[gk], ga[gk] + 0
@@ -645,6 +749,7 @@ net_usage() {
 net_by_session() {
   awk -F'\t' 'FNR == NR { if ($1 == "MAP") own[$2] = $3; next } ($1 in own) && own[$1] != "leftover" { i[own[$1]] += $2; o[own[$1]] += $3 } END { for (k in i) printf "%s\t%d\t%d\n", k, i[k], o[k] }' <(echo "$SCAN") <(echo "$NET")
 }
+mtime() { if [ "$OS" = mac ]; then stat -f %m "$1"; else stat -c %Y "$1"; fi; }
 git_running() { pgrep -x git >/dev/null 2>&1; }
 # Lock files git leaves behind when it is killed mid-command. While one exists, every git command in that repository fails with
 # "Unable to create index.lock". Reported only when no git process is running at all and the file is older than two minutes.
@@ -660,7 +765,7 @@ git_locks() { # path<TAB>session pid<TAB>age in seconds
     [ -n "$g" ] || continue
     if [ -f "$g" ]; then g=$(sed -n 's/^gitdir: //p' "$g" 2>/dev/null | head -1); case $g in /*) ;; *) g="$d/$g" ;; esac; fi
     for f in index.lock HEAD.lock shallow.lock packed-refs.lock; do
-      if [ -f "$g/$f" ]; then age=$(( now - $(stat -f %m "$g/$f" 2>/dev/null || echo "$now") )); if (( age > min )); then printf '%s\t%s\t%d\n' "$g/$f" "$pid" "$age"; fi; fi
+      if [ -f "$g/$f" ]; then age=$(( now - $(mtime "$g/$f" 2>/dev/null || echo "$now") )); if (( age > min )); then printf '%s\t%s\t%d\n' "$g/$f" "$pid" "$age"; fi; fi
     done
   done <<< "$FOLDERS"
 }
@@ -694,7 +799,120 @@ compressed_gb() { vm_stat 2>/dev/null | awk '/page size of/ { for (i = 1; i <= N
 timemachine() { tmutil status 2>/dev/null | awk '/Running/ { v = $3; gsub(/;/, "", v); r = v } /Percent/ { p = $3; gsub(/[";]/, "", p) } END { if (r == 1) printf "%s", (p + 0 > 0 ? sprintf("%d", p * 100) : "?") }'; }
 limits() { echo "$(sysctl -n kern.num_files 2>/dev/null || echo 0) $(sysctl -n kern.maxfiles 2>/dev/null || echo 0) $(sysctl -n kern.maxproc 2>/dev/null || echo 0)"; }
 
-LINK="https://meetyare.dev/?utm_source=doctor&utm_medium=tool&utm_campaign=output"
+# ---- Linux and Windows: the same questions, asked the way each system answers them. macOS uses the functions above. ----
+# Linux reads /proc. Windows runs this script in Git Bash and asks PowerShell once per snapshot (win_bundle), whose answers
+# travel in the scan as SYS lines. A question a system cannot answer returns nothing, and the report leaves it out.
+sys() { echo "${SCAN:-}" | awk -F'\t' -v k="$1" '$1 == "SYS" && $2 == k { print $3; exit }'; }
+meminfo() { awk -v k="$1:" '$1 == k { print $2; exit }' /proc/meminfo 2>/dev/null; }
+if [ "$OS" != mac ]; then
+  load1() { awk '{ print $1 }' /proc/loadavg 2>/dev/null; }
+  swap_used() { awk '$1 == "SwapTotal:" { t = $2 } $1 == "SwapFree:" { f = $2 } END { printf "%.2fM", (t - f) / 1024 }' /proc/meminfo 2>/dev/null; }
+  mem_free_pct() { awk '$1 == "MemTotal:" { t = $2 } $1 == "MemFree:" { f = $2 } $1 == "MemAvailable:" { a = $2 } END { if (a == "") a = f; if (t) printf "%d", 100 * a / t }' /proc/meminfo 2>/dev/null; }
+  uptime_days() { awk '{ printf "%d", $1 / 86400 }' /proc/uptime 2>/dev/null; }
+  thermal_limit() { :; }; compressed_gb() { :; }; timemachine() { :; }; awake() { :; }; net_usage() { :; }
+fi
+if [ "$OS" = linux ]; then
+  # pid and CPU seconds of every process, to a hundredth: ps on Linux only shows whole seconds
+  ticks() { cat /proc/[0-9]*/stat 2>/dev/null | awk -v hz="$HZ" '{ pid = $1; sub(/^.*\) /, ""); printf "%s 0:%.2f\n", pid, ($12 + $13) / hz }'; }
+  first_snapshot() { ticks; }
+  # The same columns as on a Mac. Two things differ on Linux and are evened out here: an orphan goes to the user's systemd (or to
+  # WSL's init) instead of process 1, and apps are children of the desktop shell. Both become children of 1. Services that
+  # systemd runs on purpose get a V in the state column, so they are never called left over.
+  real_procs() {
+    { ticks | sed 's/^/T /'
+      grep -lE '/(system\.slice|(app|background|session)\.slice)/[^:]*\.service$' /proc/[0-9]*/cgroup 2>/dev/null | awk -F/ '{ print "V", $3 }'
+      echo "PS"; ps -axww -o pid=,ppid=,stat=,pcpu=,rss=,etime=,time=,command= 2>/dev/null; } | awk '
+      !ps && $1 == "T" { t[$2] = $3; next } !ps && $1 == "V" { svc[$2] = 1; next } $1 == "PS" && NF == 1 { ps = 1; next }
+      { pid[++n] = $1; par[n] = $2; if ($1 in t) $7 = t[$1]; if ($1 in svc) $3 = $3 "V"; line[n] = $0
+        c = $8; sub(/.*\//, "", c)
+        if ($0 ~ /systemd --user/ || $8 == "/init" || c ~ /^(gnome-shell|gnome-session.*|plasmashell|kwin.*|ksmserver|startplasma.*|sway|Hyprland|i3|bspwm|xfce4-(session|panel)|xfdesktop|cinnamon|cinnamon-session|mate-(session|panel)|lxqt-(session|panel)|openbox|awesome|niri|labwc|cosmic-.*)$/) top[$1] = 1 }
+      END { for (i = 1; i <= n; i++) { $0 = line[i]; if (par[i] in top) $2 = 1; print } }'
+  }
+  energy_mode() {
+    local p; p=$(cat /sys/firmware/acpi/platform_profile 2>/dev/null)
+    case $p in low-power|quiet) echo low ;; performance) echo high ;; *) echo automatic ;; esac
+  }
+  ports() {
+    [ "$FIXTURE" = 1 ] && return
+    awk -F'\t' 'FNR == NR { if ($1 == "MAP") own[$2] = $3; next }
+      ($1 in own) && !(($1, $2) in seen) { seen[$1, $2] = 1; printf "%s\t%s\t%s\n", $3, $2, own[$1] }' <(echo "$SCAN") <(listening)
+  }
+  # "pid<TAB>port<TAB>name" for everything that listens: the kernel's socket table, matched to who has the socket open
+  listening() {
+    awk 'function hex(h,   i, v) { v = 0; for (i = 1; i <= length(h); i++) v = v * 16 + index("0123456789ABCDEF", substr(h, i, 1)) - 1; return v }
+      FILENAME != "-" { if ($4 == "0A") { split($2, a, ":"); port[$10] = hex(a[2]) } next }
+      { n = $2; gsub(/[^0-9]/, "", n); if (n in port) { split($1, q, "/"); k = q[3] "\t" port[n]; if (!(k in seen)) { seen[k] = 1; print k } } }' \
+      <(cat /proc/net/tcp /proc/net/tcp6 2>/dev/null) - < <(find /proc/[0-9]*/fd -lname 'socket:*' -printf '%p %l\n' 2>/dev/null) \
+      | while IFS=$'\t' read -r p o; do printf '%s\t%s\t%s\n' "$p" "$o" "$(cat "/proc/$p/comm" 2>/dev/null)"; done
+  }
+  session_pids() { echo "$SCAN" | awk -F'\t' '$1 == "SESS" { print $3 }'; }
+  folders() {
+    [ "$FIXTURE" = 1 ] && return
+    local p d; for p in $(session_pids); do d=$(readlink "/proc/$p/cwd" 2>/dev/null) && printf '%s\t%s\n' "$p" "$d"; done
+  }
+  session_versions() {
+    [ "$FIXTURE" = 1 ] && return
+    local p d; for p in $(session_pids); do d=$(readlink "/proc/$p/exe" 2>/dev/null) && printf 'p%s\nn%s\n' "$p" "$d"; done | parse_versions
+  }
+  session_files() {
+    [ "$FIXTURE" = 1 ] && return
+    local p o; while read -r p o; do set -- "/proc/$p/fd/"*; [ -e "$1" ] || [ -L "$1" ] && printf '%s\t%s\n' "$o" "$#"; done < <(echo "$SCAN" | awk -F'\t' '$1 == "MAP" && $3 != "leftover" { print $2, $3 }') \
+      | awk -F'\t' '{ c[$1] += $2 } END { for (o in c) printf "%s\t%d\n", o, c[o] }'
+  }
+  battery_dir() { local d; for d in /sys/class/power_supply/*; do if [ "$(cat "$d/type" 2>/dev/null)" = Battery ] && [ "$(cat "$d/scope" 2>/dev/null)" != Device ]; then echo "$d"; return; fi; done; }
+  power_source() { local d; d=$(battery_dir); if [ -n "$d" ] && [ "$(cat "$d/status" 2>/dev/null)" = Discharging ]; then echo battery; else echo plug; fi; }
+  battery_pct() { local d; d=$(battery_dir); if [ -n "$d" ]; then cat "$d/capacity" 2>/dev/null; fi; }
+  macos_info() {
+    local n; n=$(sed -n 's/^PRETTY_NAME="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' /etc/os-release 2>/dev/null | head -1 | tr -d ,)
+    if (( WSL )); then n="${n:-Linux} on WSL"; fi
+    echo "${n:-Linux}, $(sed -n 's/^\(model name\|Model\)[^:]*: *//p' /proc/cpuinfo 2>/dev/null | head -1 | sed -E 's/\((R|TM|r|tm)\)//g; s/ (CPU )?@.*//; s/ [0-9]+-Core.*//; s/  +/ /g' | tr -d , | awk '{ print } END { if (!NR) print "'"$(uname -m)"'" }')"
+  }
+  gpu_info() { nvidia-smi --query-gpu=utilization.gpu,memory.used --format=csv,noheader,nounits 2>/dev/null | awk -F', *' 'NR == 1 && $1 ~ /^[0-9]+$/ { printf "%d %.1f", $1, $2 / 1024 }'; }
+  limits() { awk -v p="$(cat /proc/sys/kernel/pid_max 2>/dev/null || echo 0)" '{ printf "%s %s %s", $1, ($3 > 1000000000 ? 0 : $3), p }' /proc/sys/fs/file-nr 2>/dev/null; }
+fi
+if [ "$OS" = win ]; then
+  # Two readings of every process, about a second apart, and a few facts about the PC, from one PowerShell. It only queries.
+  # Command lines are written the Unix way (forward slashes, no quotes, no .exe), so the same rules recognise the same programs.
+  win_bundle() {
+    powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command - <<'PS1' 2>/dev/null | tr -d '\r'
+$ErrorActionPreference = 'SilentlyContinue'
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
+$inv = [Globalization.CultureInfo]::InvariantCulture
+function Snap { Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, Name, CommandLine, ExecutablePath, WorkingSetSize, CreationDate, KernelModeTime, UserModeTime }
+function Secs($p) { '0:' + (([double]$p.KernelModeTime + [double]$p.UserModeTime) / 1e7).ToString('0.00', $inv) }
+function Unix($p) { $c = [string]$p.CommandLine; if (-not $c) { $c = [string]$p.ExecutablePath }; if (-not $c) { $c = [string]$p.Name }; $c = $c.Trim(); $x = [string]$p.ExecutablePath; if ($c.StartsWith('"')) { $e = $c.IndexOf('"', 1); if ($e -lt 0) { $e = $c.Length }; $exe = $c.Substring(1, $e - 1); $rest = $c.Substring([Math]::Min($c.Length, $e + 1)) } elseif ($x -and $c.StartsWith($x, [StringComparison]::OrdinalIgnoreCase)) { $exe = $x; $rest = $c.Substring($x.Length) } else { $e = $c.IndexOf(' '); if ($e -lt 0) { $e = $c.Length }; $exe = $c.Substring(0, $e); $rest = $c.Substring($e) }; $exe = ($exe -replace '\\', '/' -replace ' ', '_') -replace '(?i)\.exe$', ''; if ($exe -match '(?i)/(AnthropicClaude|WindowsApps/(Claude|OpenAI))') { $exe += '-app' }; $rest = [regex]::Replace($rest, '"([^"]*[\\/][^"]*)"', { param($m) $m.Groups[1].Value -replace ' ', '_' }); ($exe + ($rest -replace '\\', '/' -replace '"', '')) -replace '\s+', ' ' }
+$sw = [Diagnostics.Stopwatch]::StartNew(); $a = Snap; $ta = $sw.Elapsed.TotalSeconds; Start-Sleep -Milliseconds 700; $b = Snap; $tb = $sw.Elapsed.TotalSeconds; $now = Get-Date
+$o = New-Object System.Text.StringBuilder
+[void]$o.Append('@dt ' + ($tb - $ta).ToString('0.000', $inv) + "`n")
+foreach ($p in $a) { if ($p.ProcessId -gt 0) { [void]$o.Append('T0 ' + $p.ProcessId + ' ' + (Secs $p) + "`n") } }
+$born = @{}; $name = @{}; foreach ($p in $b) { $born[[int]$p.ProcessId] = $p.CreationDate; $name[[int]$p.ProcessId] = $p.Name }
+foreach ($p in $b) { if ($p.ProcessId -gt 0) { $pp = [int]$p.ParentProcessId; if (-not $born.ContainsKey($pp) -or $pp -le 4 -or $name[$pp] -eq 'explorer.exe' -or ($born[$pp] -and $p.CreationDate -and $born[$pp] -gt $p.CreationDate)) { $pp = 1 }; $s = 0; if ($p.CreationDate) { $s = [Math]::Max(0, [int]($now - $p.CreationDate).TotalSeconds) }; $t = [TimeSpan]::FromSeconds($s); [void]$o.Append(('{0} {1} S 0.0 {2} {3}-{4:00}:{5:00}:{6:00} {7} {8}' -f $p.ProcessId, $pp, [long]($p.WorkingSetSize / 1024), $t.Days, $t.Hours, $t.Minutes, $t.Seconds, (Secs $p), (Unix $p)) + "`n") } }
+$os = Get-CimInstance Win32_OperatingSystem; $cpu = @(Get-CimInstance Win32_Processor)[0]; $bat = @(Get-CimInstance Win32_Battery)[0]; $pf = (Get-CimInstance Win32_PageFileUsage | Measure-Object CurrentUsage -Sum).Sum
+if ($os) { [void]$o.Append('@os ' + ($os.Caption -replace '^Microsoft ', '') + "`n@free " + [int](100 * $os.FreePhysicalMemory / $os.TotalVisibleMemorySize) + "`n@uptime " + [int][Math]::Floor(($now - $os.LastBootUpTime).TotalDays) + "`n") }
+if ($cpu) { [void]$o.Append('@chip ' + ($cpu.Name -replace '\((R|TM)\)', '' -replace ' (CPU )?@.*', '' -replace ' \d+-Core.*', '' -replace ',', '').Trim() + "`n") }
+[void]$o.Append('@swap ' + [int]$pf + "`n"); if ($bat) { [void]$o.Append('@battery ' + $bat.EstimatedChargeRemaining + "`n@discharging " + [int]($bat.BatteryStatus -eq 1) + "`n") }
+if ((powercfg /getactivescheme) -match 'a1841308-3541-4fab-bc81-f71556f20b4a') { [void]$o.Append("@saver 1`n") }
+foreach ($c in Get-NetTCPConnection -State Listen) { [void]$o.Append('@port ' + $c.OwningProcess + ' ' + $c.LocalPort + "`n") }
+[Console]::Out.Write($o.ToString())
+PS1
+  }
+  real_procs() { if [ -n "$WINB" ]; then echo "$WINB"; else win_bundle; fi; }; first_snapshot() { :; }
+  swap_used() { echo "$(sys swap)M"; }
+  mem_free_pct() { sys free; }
+  uptime_days() { sys uptime; }
+  energy_mode() { if [ "$(sys saver)" = 1 ]; then echo low; else echo automatic; fi; }
+  power_source() { if [ "$(sys discharging)" = 1 ]; then echo battery; else echo plug; fi; }
+  battery_pct() { sys battery; }
+  macos_info() { local n c; n=$(sys os); c=$(sys chip); echo "${n:-Windows}, ${c:-$(uname -m)}"; }
+  ports() {
+    [ "$FIXTURE" = 1 ] && return
+    echo "$SCAN" | awk -F'\t' '$1 == "MAP" { own[$2] = $3 } $1 == "SYS" && $2 == "port" { n++; split($3, w, " "); pid[n] = w[1]; port[n] = w[2] }
+      END { for (i = 1; i <= n; i++) if ((pid[i] in own) && !((pid[i] ":" port[i]) in seen)) { seen[pid[i] ":" port[i]] = 1; printf "process %s\t%s\t%s\n", pid[i], port[i], own[pid[i]] } }'
+  }
+  folders() { :; }; session_versions() { :; }; session_files() { :; }; gpu_info() { :; }; limits() { echo "0 0 0"; }
+fi
+
+LINK="https://meetyare.dev/?ref=doctor"
 
 share_line() { # $1 = extra text
   echo "Yare doctor v$VERSION ($OSINFO): $CPUS cores, ${MEM_GB} GB. Agents: $(agent_list) in ${SESS_N} sessions, using ${AG_PCT}% of CPU and ${AG_MB} MB. Builds: $B_AGENT started by agents, $B_OWN not. Load ${LOAD:-?}, swap ${SWAP:-?}, ${LEFT_N} possible leftovers, ${IDLE_N} idle helpers (${IDLE_MB} MB), ${DUP_N} repeated helpers, ${PORT_N} ports held, ${RUN_N} possible runaways, ${STUCK_N} suspended, ${FORGOT_N} forgotten sessions, ${AWAKE_N} sleep locks by agents, ${SHARED_N} shared folders.${1:-}"
@@ -702,33 +920,40 @@ share_line() { # $1 = extra text
 
 # ---- notes: what stands out, sorted by how much it matters (1 act on it, 2 worth a look, 3 good to know) ----
 NOTES=""
-note() { NOTES="${NOTES}$1${TAB}$2"$'\n'; }
+# level, the whole story (for --json, --slow and --check), one line for the screen, the command that helps.
+# "-" as the line: the bars, the agents or another section of the screen already show it.
+note() { NOTES="${NOTES}$1${TAB}$2${TAB}${3:-}${TAB}${4:-}"$'\n'; }
 
 gather() { # fills the globals the report and the share line use, from $SCAN
-  LOAD=$(load1); SWAP=$(swap_used); FREE=$(mem_free_pct); ENERGY=$(energy_mode); THERM=$(thermal_limit)
+  # Each of these asks macOS one question and mostly waits for the answer, so they are all asked at once and read below.
+  # (Pipes, not files: the doctor writes nothing. The CPU was measured before this, so asking does not show up in it.)
+  exec 11< <(mem_free_pct) 12< <(energy_mode) 13< <(thermal_limit) 14< <(ports) 15< <(folders) 16< <(net_usage) 17< <(session_versions) \
+    18< <(session_files) 19< <(awake) 20< <(power_source) 21< <(battery_pct) 22< <(gpu_info) 23< <(compressed_gb) 24< <(timemachine) 25< <(disk_free_gb)
+  LOAD=$(load1); SWAP=$(swap_used); FREE=$(cat <&11); ENERGY=$(cat <&12); THERM=$(cat <&13)
   A_N=$(total AGENT "" 3)
-  B_AGENT=$(total BUILD agent 3); B_AGENT_CPU=$(total BUILD agent 4)
-  B_OWN=$(total BUILD own 3); B_OWN_CPU=$(total BUILD own 4)
+  B_AGENT=$(total BUILD agent 3)
+  B_OWN=$(total BUILD own 3)
   UNK_N=$(count UNK); SVC_N=$(count SVC); LEFT_N=$(count LEFT); SESS_N=$(count SESS); DUP_N=$(count DUP); RUN_N=$(count RUN); STUCK_N=$(count STUCK)
   ALL_CPU=$(total TOT "" 2); AG_CPU=$(total TOT "" 4); AG_MB=$(total TOT "" 5); P_NOW=$(total TOT "" 6)
   AG_PCT=$(pct "$AG_CPU"); UN_PTS=$(total TOT "" 7); UN_PCT=$(pct "$UN_PTS")
   IDLE_N=$(total SESS "" 9); IDLE_MB=$(total SESS "" 10); FORGOT_N=$(total SESS "" 12)
-  PORTS=$(ports); PORT_N=$(echo "$PORTS" | awk 'NF { n++ } END { print n + 0 }')
-  FOLDERS=$(folders)
+  PORTS=$(cat <&14); PORT_N=$(echo "$PORTS" | awk 'NF { n++ } END { print n + 0 }')
+  FOLDERS=$(cat <&15)
   if (( REDACT )); then BRANCHES=""; else BRANCHES=$(branches); fi
   LOCKS=$(git_locks | sort -u -t"$TAB" -k1,1)
-  NET=$(net_usage); NETSESS=$(net_by_session); VERSIONS=$(session_versions)
+  NET=$(cat <&16); NETSESS=$(net_by_session); VERSIONS=$(cat <&17)
   if (( REDACT )); then
     FOLDERS=$(echo "$FOLDERS" | awk -F'\t' 'NF == 2 { if (!($2 in m)) m[$2] = "folder-" ++n; print $1 "\t/" m[$2] }')
     SCAN=$(echo "$SCAN" | awk -F'\t' -v OFS='\t' '$1 == "DUP" { if (!($2 in m)) m[$2] = "helper-" ++n; $2 = m[$2] } $1 == "LEFT" { $6 = "(command hidden)" } $1 == "RUN" { $6 = "process" } $1 == "STUCK" { $5 = "process" } 1')
   fi
-  FILES=$(session_files)
+  FILES=$(cat <&18)
   SHARED=$(echo "$FOLDERS" | awk -F'\t' -v h="$HOME" 'NF == 2 && $2 != "/" && $2 != h { c[$2]++ } END { for (p in c) if (c[p] > 1) { n = split(p, a, "/"); print c[p] "\t" a[n] } }')
   SHARED_N=$(echo "$SHARED" | awk 'NF { n++ } END { print n + 0 }')
-  AWAKE=$(awake); AWAKE_N=$(echo "$AWAKE" | awk -F'\t' 'NF && $4 != "-" { n++ } END { print n + 0 }')
-  UPD=$(uptime_days); DISK=$(disk_free_gb); PSRC=$(power_source); BATT=$(battery_pct); OSINFO=$(macos_info)
+  AWAKE=$(cat <&19); AWAKE_N=$(echo "$AWAKE" | awk -F'\t' 'NF && $4 != "-" { n++ } END { print n + 0 }')
+  DISK=$(cat <&25); PSRC=$(cat <&20); BATT=$(cat <&21); OSINFO=$(macos_info)
   read -r F_OPEN F_MAX P_MAX <<< "$(limits)"
-  read -r GPU GPU_GB <<< "$(gpu_info)"; COMPR=$(compressed_gb); TM=$(timemachine); HUNG_N=$(count HUNG)
+  read -r GPU GPU_GB <<< "$(cat <&22)"; COMPR=$(cat <&23); TM=$(cat <&24); HUNG_N=$(count HUNG)
+  exec 11<&- 12<&- 13<&- 14<&- 15<&- 16<&- 17<&- 18<&- 19<&- 20<&- 21<&- 22<&- 23<&- 24<&- 25<&-
 }
 
 # folders where two or more sessions are running builds at the same moment: "folder<TAB>claude#1 and claude#2"
@@ -743,77 +968,80 @@ collisions() {
 stand_out() { # builds NOTES from what gather found
   NOTES=""
   local line top
+  if (( B_AGENT > 0 && B_OWN > 0 )); then
+    line=$(echo "$SCAN" | awk -F'\t' '$1 == "BLIST" { k = ($3 == "-") ? "own" : "agent"; if (!(k in cpu) || $4 > cpu[k]) { cpu[k] = $4; nm[k] = $7; ow[k] = $3 } } END { printf "%s (started by %s) and %s (probably yours)", nm["agent"], ow["agent"], nm["own"] }')
+    note 2 "Builds are colliding: $line are running at the same time, so each gets less of the ${MACH}. To see how often this happens: yare-doctor watch" "$(echo "$SCAN" | awk -F'\t' '$1 == "BLIST" && $3 != "-" && !($3 in s) { s[$3] = 1; if (!n++) f = $3 } END { printf "%s and you are building at the same time", (n > 1 ? n " agents" : f) }')" "yare-doctor watch"
+  fi
   if (( UNK_N > 0 )); then
     line=$(echo "$SCAN" | awk -F'\t' '$1 == "UNK" { printf "%s%s (pid %s, open %s)", (n++ ? ", " : ""), $2, $3, $4 }')
-    note 3 "$(pl "$UNK_N" "process looks" "processes look") like a coding agent the doctor does not recognise: $line. It is not counted. If it is one, run YARE_DOCTOR_AGENTS=NAME yare-doctor to include it, and please send the output of yare-doctor capture so the next version knows it."
+    note 3 "$(pl "$UNK_N" "process looks" "processes look") like a coding agent the doctor does not recognise: $line. It is not counted. If it is one, run YARE_DOCTOR_AGENTS=NAME yare-doctor to include it, and please send the output of yare-doctor capture so the next version knows it." "-"
   fi
   if (( SVC_N > 0 )); then
     line=$(echo "$SCAN" | awk -F'\t' '$1 == "SVC" { printf "%s%s (open %s, %d MB)", (n++ ? ", " : ""), $2, $4, $5 }')
-    note 3 "$(pl "$SVC_N" "agent is" "agents are") running as a background service: $line. A service waits for messages or jobs, so it is not counted as a session. What it starts while it works appears under no session."
+    note 3 "$(pl "$SVC_N" "agent is" "agents are") running as a background service: $line. A service waits for messages or jobs, so it is not counted as a session. What it starts while it works appears under no session." "-"
   fi
   while IFS=$'\t' read -r _ pid owner cpu age name; do
-    [ -n "${pid:-}" ] && note 1 "$name (pid $pid, started by $owner) is using ${cpu}% CPU and has been running $age. It may be stuck in a loop."
+    [ -n "${pid:-}" ] && note 1 "$name (pid $pid, started by $owner) is using ${cpu}% CPU and has been running $age. It may be stuck in a loop." "$name ($owner) may be stuck in a loop: ${cpu%.*}% of a core for $age" "yare-doctor why $pid"
   done <<< "$(echo "$SCAN" | awk -F'\t' '$1 == "RUN"')"
   while IFS=$'\t' read -r _ pid owner age name; do
-    [ -n "${pid:-}" ] && note 2 "A $name build (pid $pid, $( [ "$owner" = - ] && echo yours || echo "started by $owner")) has been running $age at almost no CPU. It may be hung."
+    [ -n "${pid:-}" ] && note 2 "A $name build (pid $pid, $( [ "$owner" = - ] && echo yours || echo "started by $owner")) has been running $age at almost no CPU. It may be hung." "$name has been building for $age without doing anything" "yare-doctor why $pid"
   done <<< "$(echo "$SCAN" | awk -F'\t' '$1 == "HUNG"')"
   while IFS=$'\t' read -r pid cpu cnt name starter; do
     [ -n "${pid:-}" ] || continue
     if (( cnt > 1 )); then
-      note 3 "$cnt $name processes (for example pid $pid) are using $(awk -v c="$cpu" 'BEGIN { printf "%.0f", c }')% of a core together and have no agent or app above them: they were started by $starter, which started under the system. If an agent left them running, they keep going after its command ended. Try --why $pid."
+      note 3 "$cnt $name processes (for example pid $pid) are using $(awk -v c="$cpu" 'BEGIN { printf "%.0f", c }')% of a core together and have no agent or app above them: they were started by $starter, which started under the system. If an agent left them running, they keep going after its command ended. Try --why $pid." "$cnt $name processes keep running, and no agent or app is using them" "yare-doctor why $pid"
     else
-      note 3 "$name (pid $pid, $(awk -v c="$cpu" 'BEGIN { printf "%.0f", c }')% of a core) has no agent or app above it: it was started by $starter, which started under the system. If an agent left it running (a dev server, a test watcher), it keeps going after the agent's command ended. Try --why $pid."
+      note 3 "$name (pid $pid, $(awk -v c="$cpu" 'BEGIN { printf "%.0f", c }')% of a core) has no agent or app above it: it was started by $starter, which started under the system. If an agent left it running (a dev server, a test watcher), it keeps going after the agent's command ended. Try --why $pid." "$name keeps running, and no agent or app is using it" "yare-doctor why $pid"
     fi
   done <<< "$(echo "$SCAN" | awk -F'\t' '$1 == "DETACH" { k = $4 SUBSEP $5; c[k]++; cpu[k] += $3; if (!(k in pid)) pid[k] = $2; nm[k] = $4; st[k] = $5 } END { for (k in c) printf "%s\t%.1f\t%d\t%s\t%s\n", pid[k], cpu[k], c[k], nm[k], st[k] }' | sort -t"$TAB" -k2 -nr | head -2)"
-  if [ -n "${TM:-}" ]; then note 2 "Time Machine is backing up right now${TM:+ ($TM%)}. Backups use the disk and CPU and can slow builds."; fi
-  if [[ ${THERM:-100} =~ ^[0-9]+$ ]] && (( ${THERM:-100} < 100 )); then note 1 "macOS has recorded a CPU speed limit of ${THERM}% (heat or power). The Mac is running slower than normal."; fi
+  if [ -n "${TM:-}" ]; then note 2 "Time Machine is backing up right now${TM:+ ($TM%)}. Backups use the disk and CPU and can slow builds." "Time Machine is backing up${TM:+ ($TM%)}, which can slow builds"; fi
+  if [[ ${THERM:-100} =~ ^[0-9]+$ ]] && (( ${THERM:-100} < 100 )); then note 1 "The system has recorded a CPU speed limit of ${THERM}% (heat or power). The ${MACH} is running slower than normal." "The ${MACH} is slowed to ${THERM}% by heat or power"; fi
   local swap_mb; swap_mb=$(echo "${SWAP:-0}" | awk '/G/ { v = $1; sub(/G/, "", v); print int(v * 1024); next } { v = $1; sub(/M/, "", v); print int(v) }')
   if [[ ${swap_mb:-0} =~ ^[0-9]+$ ]] && (( ${swap_mb:-0} >= 2048 )) && [[ ${FREE:-100} =~ ^[0-9]+$ ]] && (( ${FREE:-100} < 30 )); then
     local big; big=$(echo "$SCAN" | awk -F'\t' '$1 == "MEM"' | sort -t"$TAB" -k4 -nr | head -1)
-    note 1 "Swap use is $(fmt_size "$SWAP") and free memory is ${FREE}%. The Mac is short of memory.${big:+ The biggest holder is $(echo "$big" | cut -f5) at $(fmt_size "$(echo "$big" | cut -f4)M") ($(echo "$big" | cut -f3 | sed 's/^-$/not an agent/'))}."
+    note 1 "Swap use is $(fmt_size "$SWAP") and free memory is ${FREE}%. The ${MACH} is short of memory.${big:+ The biggest holder is $(echo "$big" | cut -f5) at $(fmt_size "$(echo "$big" | cut -f4)M") ($(echo "$big" | cut -f3 | sed 's/^-$/not an agent/'))}." "Memory is short: $(fmt_size "$SWAP") moved to disk, ${FREE}% free" "yare-doctor processes"
   fi
   while IFS=$'\t' read -r _ name _ acpu _ _ asess ascpu; do
     [ -n "${name:-}" ] || continue
     if awk -v a="$acpu" -v s="$ascpu" 'BEGIN { exit !(a >= 20 && a >= 3 * s) }'; then
-      note 2 "$name is using $(awk -v a="$acpu" 'BEGIN { printf "%.0f", a }')% of a core while the $(pl "$asess" "agent session" "agent sessions") inside it use only $(awk -v a="$ascpu" 'BEGIN { printf "%.0f", a }')%. The load is in the app itself (its windows, rendering and helper processes), not in the agent's own processes."
+      note 2 "$name is using $(awk -v a="$acpu" 'BEGIN { printf "%.0f", a }')% of a core while the $(pl "$asess" "agent session" "agent sessions") inside it use only $(awk -v a="$ascpu" 'BEGIN { printf "%.0f", a }')%. The load is in the app itself (its windows, rendering and helper processes), not in the agent's own processes." "$name itself is busier than the agents in it: $(awk -v a="$acpu" 'BEGIN { printf "%.0f", a }')% of a core"
     fi
   done <<< "$(echo "$SCAN" | awk -F'\t' '$1 == "HOSTAPP"')"
-  if awk -v p="$UN_PCT" 'BEGIN { exit !(p >= 25) }'; then note 2 "Agents and the apps they run in are using a quarter or more of the CPU right now, so your own builds are sharing the machine with them."; fi
-  if (( STUCK_N > 0 )); then note 2 "$(pl "$STUCK_N" process processes) inside agent sessions $( [ "$STUCK_N" = 1 ] && echo is || echo are) suspended or zombies. A suspended one still holds its memory."; fi
+  if awk -v p="$AG_PCT" 'BEGIN { exit !(p >= 25) }'; then note 2 "Agents are using $(awk -v p="$AG_PCT" 'BEGIN { printf "%.0f", p }')% of the CPU. Anything you build now shares the machine with them." "-"; fi
+  if (( STUCK_N > 0 )); then note 2 "$(pl "$STUCK_N" process processes) inside agent sessions $( [ "$STUCK_N" = 1 ] && echo is || echo are) suspended or zombies. A suspended one still holds its memory." "$(pl "$STUCK_N" process processes) inside agents $( [ "$STUCK_N" = 1 ] && echo is || echo are) suspended or dead" "yare-doctor cleanup"; fi
   line=$(echo "$SCAN" | awk -F'\t' '$1 == "SESS" && $12 == 1 { printf "%s%s (open %s, %d MB)", (n++ ? "; " : ""), $2, $4, $7 }')
-  if [ -n "$line" ]; then note 2 "Looks forgotten (open over 12 hours, almost no CPU used): $line. Closing it would free that memory."; fi
+  if [ -n "$line" ]; then note 2 "Looks forgotten (open over 12 hours, almost no CPU used): $line. Closing it would free that memory." "$(echo "$SCAN" | awk -F'\t' '$1 == "SESS" && $12 == 1 { n++; mb += $7; o = $4; l = l (n > 1 ? ", " : "") $2 } END { size = (mb >= 1024) ? sprintf("%.1f GB", mb / 1024) : mb " MB"; if (n == 1) printf "%s looks forgotten: open %s, %s", l, o, size; else printf "%d agents look forgotten, holding %s: %s", n, size, l }')" "yare-doctor cleanup"; fi
   line=$(collisions | awk -F'\t' '{ printf "%s%s are both running builds in %s", (n++ ? "; " : ""), $2, $1 }')
-  if [ -n "$line" ]; then note 1 "$line right now. They share one build folder, so the builds can corrupt each other or fail with lock errors."; fi
+  if [ -n "$line" ]; then note 1 "$line right now. They share one build folder, so the builds can corrupt each other or fail with lock errors." "$(echo "$line" | sed "s/ are both running builds in / are building in the same folder: /g")"; fi
   if [ -n "$LOCKS" ]; then
     local lk_n lk_first lk_age
     lk_n=$(echo "$LOCKS" | awk 'NF { n++ } END { print n + 0 }')
     IFS=$'\t' read -r lk_first _ lk_age <<< "$(echo "$LOCKS" | head -1)"
     if (( REDACT )); then lk_first="a lock file"; else lk_first="${lk_first##*/.git/}"; fi
-    note 2 "$(pl "$lk_n" "stale git lock" "stale git locks") ($lk_first, left $(awk -v s="$lk_age" 'BEGIN { if (s >= 3600) printf "%dh ago", s / 3600; else printf "%dm ago", s / 60 }')) and old enough that nothing is using it. Git commands in those folders fail with 'Unable to create index.lock' until the file is removed (--cleanup shows the command)."
+    note 2 "$(pl "$lk_n" "stale git lock" "stale git locks") ($lk_first, left $(awk -v s="$lk_age" 'BEGIN { if (s >= 3600) printf "%dh ago", s / 3600; else printf "%dm ago", s / 60 }')) and old enough that nothing is using it. Git commands in those folders fail with 'Unable to create index.lock' until the file is removed (--cleanup shows the command)." "$(pl "$lk_n" "old git lock blocks" "old git locks block") git commands" "yare-doctor cleanup"
   fi
   line=$(storms | awk -F'\t' '{ printf "%s%s (%d processes, %d started in the last minute)", (n++ ? "; " : ""), $1, $2, $3 }')
-  if [ -n "$line" ]; then note 2 "A session is starting processes at a very high rate, which usually means a tool loop or a retry storm: $line."; fi
+  if [ -n "$line" ]; then note 2 "A session is starting processes at a very high rate, which usually means a tool loop or a retry storm: $line." "$(storms | awk -F'\t' '{ printf "%s%s has %d processes and started %d in the last minute", (n++ ? "; " : ""), $1, $2, $3 }')" "yare-doctor tree $(storms | head -1 | cut -f1)"; fi
   line=$(echo "$SCAN" | awk -F'\t' '$1 == "WAIT" { printf "%s%s (%s has waited %s with no CPU)", (n++ ? "; " : ""), $3, $5, $4 }')
-  if [ -n "$line" ]; then note 2 "A session is probably waiting for you: $line. An agent cannot type a password or click a prompt, so it sits there until you answer or close it."; fi
+  if [ -n "$line" ]; then note 2 "A session is probably waiting for you: $line. An agent cannot type a password or click a prompt, so it sits there until you answer or close it." "$(echo "$SCAN" | awk -F'\t' '$1 == "WAIT" { if (!($3 in s)) { s[$3] = 1; n++; l = l (n > 1 ? ", " : "") $3; c = $5 } } END { if (n == 1) printf "%s is waiting for you to answer %s", l, c; else printf "%d agents are waiting for you: %s", n, l }')"; fi
   line=$(versions_report)
-  if [ -n "$line" ]; then note 3 "Sessions of the same agent run different versions: $line. A session keeps the build it started with, so older ones miss updates and fixes until restarted."; fi
+  if [ -n "$line" ]; then note 3 "Sessions of the same agent run different versions: $line. A session keeps the build it started with, so older ones miss updates and fixes until restarted." "Some agents run an older version than others: restart those to update"; fi
   if (( SHARED_N > 0 )); then
-    note 2 "More than one agent session is working in the same folder: $(echo "$SHARED" | awk -F'\t' '{ printf "%s%s (%d sessions)", (n++ ? ", " : ""), $2, $1 }'). They share its files and build output, so their builds can collide."
+    note 2 "More than one agent session is working in the same folder: $(echo "$SHARED" | awk -F'\t' '{ printf "%s%s (%d sessions)", (n++ ? ", " : ""), $2, $1 }'). They share its files and build output, so their builds can collide." "$(echo "$SHARED" | awk -F'\t' -v busy="$(collisions | cut -f1 | tr '\n' '/')" 'BEGIN { split(busy, b, "/"); for (i in b) skip[b[i]] = 1 } !($2 in skip) { printf "%s%d agents work in %s", (n++ ? ", " : ""), $1, $2 } END { if (!n) printf "-" }')" "yare-doctor edits"
   fi
   line=$(echo "$FILES" | awk -F'\t' 'NF && $2 >= 2000 { printf "%s%s has %d files open", (n++ ? "; " : ""), $1, $2 }')
-  if [ -n "$line" ]; then note 2 "Many open files: $line. Hitting the per-process limit causes 'too many open files' errors."; fi
-  if (( AWAKE_N > 0 )); then note 2 "$(pl "$AWAKE_N" thing things) started by agent sessions $( [ "$AWAKE_N" = 1 ] && echo is || echo are) keeping this Mac from sleeping."; fi
-  if (( LEFT_N > 0 )); then note 2 "$(pl "$LEFT_N" "helper process" "helper processes") $( [ "$LEFT_N" = 1 ] && echo looks || echo look) left over from sessions that ended."; fi
-  if (( B_AGENT > 0 && B_OWN > 0 )); then note 2 "An agent's build and a build that is not an agent's are running at the same time right now."; fi
+  if [ -n "$line" ]; then note 2 "Many open files: $line. Hitting the per-process limit causes 'too many open files' errors." "$(echo "$FILES" | awk -F'\t' 'NF && $2 >= 2000 { printf "%s%s has %d files open", (n++ ? "; " : ""), $1, $2 }')"; fi
+  if (( AWAKE_N > 0 )); then note 2 "$(pl "$AWAKE_N" thing things) started by agent sessions $( [ "$AWAKE_N" = 1 ] && echo is || echo are) keeping this ${MACH} from sleeping." "$(pl "$AWAKE_N" program) started by agents $( [ "$AWAKE_N" = 1 ] && echo keeps || echo keep) this ${MACH} awake" "yare-doctor processes"; fi
+  if (( LEFT_N > 0 )); then note 2 "$(pl "$LEFT_N" "helper process" "helper processes") $( [ "$LEFT_N" = 1 ] && echo looks || echo look) left over from sessions that ended." "$(pl "$LEFT_N" helper) left behind by $( [ "$LEFT_N" = 1 ] && echo "a closed agent" || echo "closed agents"), $(fmt_size "$(total LEFT "" 4)M")" "yare-doctor cleanup"; fi
   # Slowness that is not the agents' doing: name the busiest background process when it is a known macOS or sync service
-  top=$(echo "$SCAN" | awk -F'\t' '$1 == "TOP" && $3 == "-" && $4 >= 15 && $6 ~ /^(mds|mds_stores|mdworker|mdworker_shared|backupd|photoanalysisd|photolibraryd|cloudd|fileproviderd|syspolicyd|trustd|kernel_task|XprotectService|XProtect|Dropbox|OneDrive|Google Drive)/' | sort -t"$TAB" -k4 -nr | head -1)
+  top=$(echo "$SCAN" | awk -F'\t' '$1 == "TOP" && $3 == "-" && $4 >= 15 && $6 ~ /^(mds|mds_stores|mdworker|mdworker_shared|backupd|photoanalysisd|photolibraryd|cloudd|fileproviderd|syspolicyd|trustd|kernel_task|XprotectService|XProtect|Dropbox|OneDrive|Google Drive|MsMpEng|SearchIndexer|TiWorker|tracker-miner|localsearch|baloo_file|packagekitd|updatedb|snapd|kswapd)/' | sort -t"$TAB" -k4 -nr | head -1)
   if [ -n "$top" ]; then
-    note 2 "$(echo "$top" | cut -f6) is using $(echo "$top" | cut -f4)% CPU and it is not an agent. If your Mac feels slow, this may be the cause."
-    case $(echo "$top" | cut -f6) in mds*|mdworker*) note 3 "Spotlight indexes folders that agents write into (node_modules, build output). Excluding them in System Settings > Spotlight can help." ;; esac
+    note 2 "$(echo "$top" | cut -f6) is using $(echo "$top" | cut -f4)% CPU and it is not an agent. If your ${MACH} feels slow, this may be the cause." "$(echo "$top" | cut -f6) uses $(echo "$top" | awk -F'\t' '{ printf "%.0f", $4 }')% of a core, and it is not an agent"
+    case $(echo "$top" | cut -f6) in mds*|mdworker*) note 3 "Spotlight indexes folders that agents write into (node_modules, build output). Excluding them in System Settings > Spotlight can help." "Spotlight indexes what agents write; exclude folders in System Settings" ;; esac
   fi
   local cpu_in_use; cpu_in_use=$(awk -v a="${ALL_CPU:-0}" -v c="$CORES" 'BEGIN { printf "%.0f", a / c }')
   if awk -v l="${LOAD:-0}" -v c="$CORES" 'BEGIN { exit !(l / c >= 1.0) }' && (( cpu_in_use < 50 )); then
-    note 3 "The load average is high (${LOAD} on $CORES cores) but only ${cpu_in_use}% of the CPU is in use. The Mac is probably waiting on something else, often disk work such as Spotlight or media indexing after a restart, not on the CPU."
+    note 3 "The load average is high (${LOAD} on $CORES cores) but only ${cpu_in_use}% of the CPU is in use. The ${MACH} is probably waiting on something else, often disk work such as Spotlight or media indexing after a restart, not on the CPU." "The ${MACH} is waiting on something other than the CPU, often the disk"
   fi
   if awk -v l="${LOAD:-0}" -v c="$CORES" 'BEGIN { exit !(l / c >= 1.0) }' && (( cpu_in_use >= 50 )); then
     local who="" tn tc to tk
@@ -824,33 +1052,33 @@ stand_out() { # builds NOTES from what gather found
       if (( tk > 1 )); then who="$who ($tk processes)"; fi
       who="$who at ${tc}% of a core ($( [ "$to" = - ] && echo "not an agent" || echo "started by $to"))."
     fi
-    note 2 "The Mac is overloaded: ${cpu_in_use}% of the CPU is in use and its load is ${LOAD} on $CORES cores (1.0 per core means fully busy).$who"
+    note 2 "The ${MACH} is overloaded: ${cpu_in_use}% of the CPU is in use and its load is ${LOAD} on $CORES cores (1.0 per core means fully busy).$who" "The ${MACH} is overloaded: load ${LOAD} on $CORES cores" "yare-doctor processes"
   fi
   top=$(echo "$SCAN" | awk -F'\t' '$1 == "MEM" && tolower($5) ~ /virtualization\.virtualmachine|qemu-system|com\.docker|docker desktop|vmmem|orbstack|colima|limactl|utm|prl_vm_app|virtualboxvm|krunkit/' | sort -t"$TAB" -k4 -nr | head -1)
   if [ -n "$top" ]; then
     local vmmb; vmmb=$(echo "$top" | cut -f4)
-    note "$( (( vmmb >= 8192 )) && echo 2 || echo 3 )" "A virtual machine ($(echo "$top" | cut -f5)) holds $(fmt_size "${vmmb}M") of memory. Containers and VMs that agents start live inside it, so it is a common reason memory runs out."
+    note "$( (( vmmb >= 8192 )) && echo 2 || echo 3 )" "A virtual machine ($(echo "$top" | cut -f5)) holds $(fmt_size "${vmmb}M") of memory. Containers and VMs that agents start live inside it, so it is a common reason memory runs out." "$(echo "$top" | cut -f5) holds $(fmt_size "${vmmb}M") of memory (a virtual machine)"
   fi
-  if [ "$ENERGY" = low ]; then note 2 "Low Power Mode is on. macOS slows CPU-heavy work such as builds in that mode."; fi
-  if [[ ${DISK:-99} =~ ^[0-9]+$ ]] && (( ${DISK:-99} < 20 )); then note 2 "Only ${DISK} GB of disk is free. Builds, swap and caches can fail or slow down when the disk is this full."; fi
-  if (( ${F_MAX:-0} > 0 && ${F_OPEN:-0} * 100 / ${F_MAX:-1} >= 60 )); then note 2 "The Mac has ${F_OPEN} files open out of a limit of ${F_MAX}. Agents and file watchers can hit that limit (errors like 'too many open files')."; fi
-  if (( ${P_MAX:-0} > 0 && ${P_NOW:-0} * 100 / ${P_MAX:-1} >= 60 )); then note 2 "${P_NOW} processes are running out of a limit of ${P_MAX}. New processes can fail to start near the limit."; fi
-  if [[ ${GPU:-0} =~ ^[0-9]+$ ]] && (( ${GPU:-0} >= 70 )); then note 3 "The GPU is ${GPU}% busy (${GPU_GB:-?} GB in use). Local models, screen recording and GPU-heavy apps compete for it."; fi
-  if [ "${PSRC:-}" = battery ]; then note 3 "The Mac is on battery${BATT:+ (${BATT}%)}. Builds and agents drain it fast, and macOS may slow them down."; fi
+  if [ "$ENERGY" = low ]; then note 2 "Low power mode is on. The system slows CPU-heavy work such as builds in that mode." "-"; fi
+  if [[ ${DISK:-99} =~ ^[0-9]+$ ]] && (( ${DISK:-99} < 20 )); then note 2 "Only ${DISK} GB of disk is free. Builds, swap and caches can fail or slow down when the disk is this full." "Only ${DISK} GB of disk is free" "yare-doctor disk"; fi
+  if (( ${F_MAX:-0} > 0 && ${F_OPEN:-0} * 100 / ${F_MAX:-1} >= 60 )); then note 2 "The ${MACH} has ${F_OPEN} files open out of a limit of ${F_MAX}. Agents and file watchers can hit that limit (errors like 'too many open files')." "${F_OPEN} of ${F_MAX} files are open: expect 'too many open files'"; fi
+  if (( ${P_MAX:-0} > 0 && ${P_NOW:-0} * 100 / ${P_MAX:-1} >= 60 )); then note 2 "${P_NOW} processes are running out of a limit of ${P_MAX}. New processes can fail to start near the limit." "${P_NOW} of ${P_MAX} processes are running: new ones may fail to start"; fi
+  if [[ ${GPU:-0} =~ ^[0-9]+$ ]] && (( ${GPU:-0} >= 70 )); then note 3 "The GPU is ${GPU}% busy (${GPU_GB:-?} GB in use). Local models, screen recording and GPU-heavy apps compete for it." "-"; fi
+  if [ "${PSRC:-}" = battery ]; then note 3 "The ${MACH} is on battery${BATT:+ (${BATT}%)}. Builds and agents drain it fast, and the system may slow them down." "-"; fi
   line=$(echo "$SCAN" | awk -F'\t' '$1 == "SESS" && $14 > 0 { printf "%s%s runs %d nested agent process(es)", (n++ ? "; " : ""), $2, $14 }')
-  if [ -n "$line" ]; then note 3 "Agents inside agents (parallel workers): $line."; fi
+  if [ -n "$line" ]; then note 3 "Agents inside agents (parallel workers): $line." "-"; fi
   if (( IDLE_N > 0 && IDLE_MB >= 100 )); then
-    note 3 "$(pl "$IDLE_N" "helper process" "helper processes") inside agent sessions $( [ "$IDLE_N" = 1 ] && echo has || echo have) been alive over 30 minutes and barely used any CPU, holding $IDLE_MB MB. (MCP servers waiting for requests look like this too, so it is not always a problem.)"
+    note 3 "$(pl "$IDLE_N" "helper process" "helper processes") inside agent sessions $( [ "$IDLE_N" = 1 ] && echo has || echo have) been alive over 30 minutes and barely used any CPU, holding $IDLE_MB MB. (MCP servers waiting for requests look like this too, so it is not always a problem.)" "-"
   fi
   top=$(echo "$SCAN" | awk -F'\t' '$1 == "DUP"' | sort -t"$TAB" -k3 -nr | head -1)
   if [ -n "$top" ]; then
-    note 3 "The same helper was started $(echo "$top" | cut -f3) times across $(pl "$(echo "$top" | cut -f5)" place places) inside agent sessions: $(echo "$top" | cut -f2) ($(echo "$top" | cut -f4) MB in total). Often that is one tool per session, which adds up."
+    note 3 "The same helper was started $(echo "$top" | cut -f3) times across $(pl "$(echo "$top" | cut -f5)" place places) inside agent sessions: $(echo "$top" | cut -f2) ($(echo "$top" | cut -f4) MB in total). Often that is one tool per session, which adds up." "-"
   fi
-  if (( PORT_N > 0 )); then note 3 "Agent sessions (or things they left behind) $( [ "$PORT_N" = 1 ] && echo is || echo are) holding $(pl "$PORT_N" "listening port") open. A new dev server on the same port can fail."; fi
+  if (( PORT_N > 0 )); then note 3 "Agent sessions (or things they left behind) are holding $(pl "$PORT_N" "listening port") open. A new dev server on the same port can fail." "-"; fi
   if (( SESS_N > 0 )); then
-    note 3 "$(pl "$SESS_N" "agent session") $( [ "$SESS_N" = 1 ] && echo is || echo are) running. $( [ "$SESS_N" = 1 ] && echo "It and the app it runs in" || echo "Together they and the apps they run in") use about $(cpu_txt "$UN_PTS") and $(fmt_size "${AG_MB}M") of memory (agent processes alone: $(cpu_txt "$AG_CPU"))."
+    note 3 "$(pl "$SESS_N" "agent session") $( [ "$SESS_N" = 1 ] && echo is || echo are) running. $( [ "$SESS_N" = 1 ] && echo "It and the app it runs in" || echo "Together they and the apps they run in") use about $(cpu_txt "$UN_PTS") and $(fmt_size "${AG_MB}M") of memory (agent processes alone: $(cpu_txt "$AG_CPU"))." "-"
   fi
-  if [ -z "$NOTES" ]; then note 4 "Nothing stands out right now. Run it again while an agent is working hard."; fi
+  if [ -z "$NOTES" ]; then note 4 "Nothing stands out right now. Run it again while an agent is working hard." "-"; fi
 }
 
 # ---- terminal styling: colour only on a terminal (and when NO_COLOR is unset); plain text when piped ----
@@ -861,41 +1089,29 @@ setup_ui() {
   if (( COLS > 110 )); then COLS=110; fi
   if (( COLS < 80 )); then COLS=80; fi
   ON=0; P256=0
-  GRAD_LIST="78 114 150 186 222 215 209 203"; SPAL_LIST="75 141 213 80 117 183 150 105"; EMPC=238; BAN_LIST="81 75 69 105 141 177 213"; RULC_LIST="30 31 67 103 139 175"
+  EMPC=238; B=""; D=""; R=""; Y=""; G=""; C=""; U=""; X=""; CM=""; CB=""; CO=""; CP=""; CK=""
+  PILL_R=""; PILL_Y=""; PILL_C=""; PILL_G=""; PILL_B=""
   if [ "$COLOR" = 1 ] || { [ "$COLOR" = auto ] && [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != dumb ]; }; then ON=1; fi
   if (( ON )); then
     local e=$'\033'
     case "${TERM:-}" in *256*) P256=1 ;; esac
     if [ -n "${COLORTERM:-}" ] || [ -n "${TERM_PROGRAM:-}" ] || [ -z "${TERM:-}" ] || { [ "$COLOR" = 1 ] && [ "${TERM:-}" = dumb ]; }; then P256=1; fi
     B="${e}[1m"; D="${e}[2m"; U="${e}[4m"; X="${e}[0m"
-    if (( P256 )) && [ "$THEME" = light ]; then
-      # darker colours for a light terminal background
-      R="${e}[38;5;160m"; Y="${e}[38;5;130m"; G="${e}[38;5;28m"; C="${e}[38;5;31m"
-      CM="${e}[38;5;91m"; CB="${e}[38;5;25m"; CO="${e}[38;5;166m"; CP="${e}[38;5;163m"; CK="${e}[38;5;240m"
-      PILL_R="${e}[1;38;5;231;48;5;160m"; PILL_Y="${e}[1;38;5;231;48;5;130m"; PILL_C="${e}[1;38;5;231;48;5;31m"; PILL_G="${e}[1;38;5;231;48;5;28m"; PILL_B="${e}[1;38;5;231;48;5;62m"
-      GRAD_LIST="28 64 100 136 172 166 160 124"; SPAL_LIST="25 91 163 30 67 133 64 61"; EMPC=252; BAN_LIST="31 25 61 97 133 169 163"; RULC_LIST="153 146 139 175 218 224"
-    elif (( P256 )); then
-      R="${e}[38;5;203m"; Y="${e}[38;5;214m"; G="${e}[38;5;78m"; C="${e}[38;5;81m"
-      CM="${e}[38;5;141m"; CB="${e}[38;5;75m"; CO="${e}[38;5;209m"; CP="${e}[38;5;213m"; CK="${e}[38;5;244m"
-      PILL_R="${e}[1;38;5;231;48;5;160m"; PILL_Y="${e}[1;38;5;16;48;5;214m"; PILL_C="${e}[1;38;5;16;48;5;80m"; PILL_G="${e}[1;38;5;16;48;5;78m"; PILL_B="${e}[1;38;5;231;48;5;62m"
-    else
-      R="${e}[31m"; Y="${e}[33m"; G="${e}[32m"; C="${e}[36m"; CM="${e}[35m"; CB="${e}[34m"; CO="${e}[33m"; CP="${e}[95m"; CK="${e}[2m"
-      PILL_R="${e}[1;97;41m"; PILL_Y="${e}[1;30;43m"; PILL_C="${e}[1;30;46m"; PILL_G="${e}[1;30;42m"; PILL_B="${e}[1;97;44m"
-    fi
-  else
-    B=""; D=""; R=""; Y=""; G=""; C=""; U=""; X=""; CM=""; CB=""; CO=""; CP=""; CK=""
-    PILL_R=""; PILL_Y=""; PILL_C=""; PILL_G=""; PILL_B=""
+    # Two colours that always mean the same: blue is agents, orange is you or something worth a look. Red is "act now". The rest is text.
+    if (( P256 )) && [ "$THEME" = light ]; then R="${e}[38;5;160m"; Y="${e}[38;5;166m"; CM="${e}[38;5;26m"; EMPC=250; D="${e}[38;5;242m"
+    elif (( P256 )); then R="${e}[38;5;203m"; Y="${e}[38;5;208m"; CM="${e}[38;5;75m"; EMPC=238; D="${e}[38;5;245m"
+    else R="${e}[31m"; Y="${e}[33m"; CM="${e}[34m"; fi
+    PILL_R="$B$R"; PILL_Y="$B$Y"; PILL_B="$B$CM"; PILL_C="$D"; PILL_G="$B"
   fi
   local loc="${LC_ALL:-${LC_CTYPE:-${LANG:-}}}"
   if [ "${ASCII:-0}" = 1 ]; then loc=C; fi
   case "$loc" in
-    *UTF-8*|*utf-8*|*UTF8*|*utf8*) FULL="█"; EMPTY="░"; DOT="●"; RUL="─"; ELL="…"; MID="·"; OK="✓"; NO="✗"; ARR="↳"; ARW="→"; ACC="▌"; ICONS="◆ ◉ ▣ ◈ ✦ ◐ ▤ ▥"; SPARKS="▁ ▂ ▃ ▄ ▅ ▆ ▇ █" ;;
-    *) FULL="#"; EMPTY="."; DOT="*"; RUL="-"; ELL="~"; MID="|"; OK="ok"; NO="X"; ARR=">"; ARW="->"; ACC="|"; ICONS="+ + + + + + + +"; SPARKS="_ . , : - = + #" ;;
+    *UTF-8*|*utf-8*|*UTF8*|*utf8*) FULL="■"; EMPTY="·"; DOT="●"; RUL="─"; ELL="…"; MID="·"; OK="✓"; NO="✗"; ARR="↳"; ARW="→"; SPARKS="▁ ▂ ▃ ▄ ▅ ▆ ▇ █" ;;
+    *) FULL="#"; EMPTY="."; DOT="*"; RUL="-"; ELL="~"; MID="|"; OK="ok"; NO="X"; ARR=">"; ARW="->"; SPARKS="_ . , : - = + #" ;;
   esac
 }
 uawk() { awk -v ON="$ON" -v P256="$P256" -v ELL="$ELL" -v FULL="$FULL" -v EMPTY="$EMPTY" -v RED="$R" -v YEL="$Y" -v GRN="$G" -v CYA="$C" -v MAG="$CM" -v BLU="$CB" -v ORG="$CO" -v PNK="$CP" -v GRY="$CK" \
-  -v PLR="$PILL_R" -v PLY="$PILL_Y" -v PLC="$PILL_C" -v PLG="$PILL_G" -v PLB="$PILL_B" -v DIM="$D" -v BLD="$B" -v UND="$U" -v RST="$X" -v W="$COLS" -v RUL="$RUL" -v DOT="$DOT" -v ARR="$ARR" -v MID="$MID" -v ACC="$ACC" -v ICONS="$ICONS" -v SPARKS="$SPARKS" \
-  -v GRAD="$GRAD_LIST" -v SPAL="$SPAL_LIST" -v SPAL8="36 35 34 96 95 94 92 37" -v EMPC="$EMPC" -v BAN="$BAN_LIST" -v RULC="$RULC_LIST" -v CH="abcdefghijklmnopqrstuvwxyz0123456789" "$@"; }
+  -v PLR="$PILL_R" -v PLY="$PILL_Y" -v PLC="$PILL_C" -v PLG="$PILL_G" -v PLB="$PILL_B" -v DIM="$D" -v BLD="$B" -v UND="$U" -v RST="$X" -v W="$COLS" -v RUL="$RUL" -v DOT="$DOT" -v ARR="$ARR" -v MID="$MID" -v SPARKS="$SPARKS" -v EMPC="$EMPC" -v NC="$CORES" "$@"; }
 AWKLIB='
 # awk counts bytes, so cutting a name with accents or CJK characters could split a character in two and print garbage.
 # These count and cut whole UTF-8 characters instead (a character is one lead byte plus its continuation bytes 0x80-0xBF).
@@ -916,38 +1132,24 @@ function fit(s, w) { if (ulen(s) <= w) return s; return ucut(s, w - 1) ELL }
 function rp(s, w,   t, n) { t = fit(s, w); n = w - ulen(t); return (n > 0 ? sprintf("%" n "s", "") : "") t }
 function pad(s, w,   t, n) { t = fit(s, w); n = w - ulen(t); return t (n > 0 ? sprintf("%" n "s", "") : "") }
 function c256(n, fb) { if (!ON) return ""; return P256 ? sprintf("%c[38;5;%dm", 27, n) : sprintf("%c[%dm", 27, fb) }
-function gcol(f,   a, n, k) {
-  if (!ON) return ""
-  if (!P256) return (f < 0.6) ? GRN : (f < 0.85) ? YEL : RED
-  n = split(GRAD, a, " "); k = int(f * (n - 1) + 0.5) + 1; if (k < 1) k = 1; if (k > n) k = n
-  return c256(a[k], 0)
-}
+function gcol(f) { return (f < 0.75) ? MAG : (f < 0.9) ? YEL : RED }
 function emp() { return c256(EMPC, 2) }
 function bar(f, w,   n, i, o, e) { if (f < 0) f = 0; if (f > 1) f = 1; n = int(f * w + 0.5); o = ""; e = ""; for (i = 1; i <= n; i++) o = o FULL; for (; i <= w; i++) e = e EMPTY; return o (e == "" ? "" : emp() e RST) }
 function gbar(f, w,   n, i, o, e) { if (f < 0) f = 0; if (f > 1) f = 1; n = int(f * w + 0.5); o = ""; e = ""; for (i = 1; i <= n; i++) o = o gcol(i / w) FULL; for (; i <= w; i++) e = e EMPTY; return o RST (e == "" ? "" : emp() e RST) }
-function heat(v, w, c) { return (v + 0 >= c) ? RED : (v + 0 >= w) ? YEL : GRN }
+function heat(v, w, c) { return (v + 0 >= c) ? YEL : "" }
 function lvl(v, w, c) { return (v + 0 >= c) ? 2 : (v + 0 >= w) ? 1 : 0 }
-function lcol(l) { return (l >= 2) ? RED : (l == 1) ? YEL : GRN }
+function lcol(l) { return (l >= 2) ? RED : (l == 1) ? YEL : "" }
 function chip(l, a, b, c,   t) { t = (l >= 2) ? c : (l == 1) ? b : a; return lcol(l) DOT RST " " lcol(l) BLD pad(t, 12) RST }
-function pill(k, t,   code) { code = (k == "r") ? PLR : (k == "y") ? PLY : (k == "c") ? PLC : (k == "b") ? PLB : PLG; if (!ON) return "[" t "]"; return code " " t " " RST }
+function pill(k, t) { return ((k == "r") ? PLR : (k == "y") ? PLY : (k == "c") ? PLC : (k == "b") ? PLB : PLG) t RST }
 function mb(v) { return (v >= 1024) ? sprintf("%.1f GB", v / 1024) : sprintf("%d MB", v) }
-function scol(l,   p, kind, num, h, i, n, k, a, f) {
-  if (!ON) return ""
-  p = index(l, "#"); kind = p ? substr(l, 1, p - 1) : l; num = p ? substr(l, p + 1) + 0 : 0
-  h = 0; for (i = 1; i <= length(kind); i++) h = (h * 31 + index(CH, tolower(substr(kind, i, 1)))) % 997
-  n = split(SPAL, a, " "); split(SPAL8, f, " "); k = (h * 3 + num) % n + 1
-  return c256(a[k], f[k])
-}
-function paint(s,   o, t, pre, col) {
+function scol(l) { return (l ~ /#/) ? MAG : "" }
+function paint(s,   o) { # agent sessions in blue, the rest as it is
   if (!ON) return s
   o = ""
-  while (match(s, /[A-Za-z]+#[0-9]+|[0-9][0-9.]*(%| GB| MB| CPU-min| core| cores)|--[a-z]+|pid [0-9]+/)) {
-    t = substr(s, RSTART, RLENGTH); pre = substr(s, 1, RSTART - 1)
-    if (t ~ /#/) col = scol(t) BLD; else if (t ~ /^--/) col = CYA; else if (t ~ /^pid/) col = DIM; else col = BLD
-    o = o pre col t RST; s = substr(s, RSTART + RLENGTH)
-  }
+  while (match(s, /[a-z][a-z-]*#[0-9]+/)) { o = o substr(s, 1, RSTART - 1) MAG substr(s, RSTART, RLENGTH) RST; s = substr(s, RSTART + RLENGTH) }
   return o s
 }
+function cpu_of(v,   p) { p = v / (NC > 0 ? NC : 1); return (p < 0.05) ? "0%" : (p < 9.95) ? sprintf("%.1f%%", p) : sprintf("%d%%", p + 0.5) }
 function spark(vals, mx,   n, a, i, g, ng, o, k) {
   ng = split(SPARKS, g, " "); n = split(vals, a, " "); o = ""
   if (mx < 1) mx = 1
@@ -958,7 +1160,7 @@ function pl(n, one, many) { return n (n == 1 ? " " one : " " many) }
 function wrap(s, w, ind,   n, a, i, line, out) {
   n = split(s, a, " "); line = ""; out = ""
   for (i = 1; i <= n; i++) {
-    if (line != "" && length(line) + 1 + length(a[i]) > w) { out = out line "\n" ind; line = a[i] }
+    if (line != "" && ulen(line) + 1 + ulen(a[i]) > w) { out = out line "\n" ind; line = a[i] }
     else line = (line == "" ? a[i] : line " " a[i])
   }
   return out line
@@ -967,253 +1169,205 @@ function wrap(s, w, ind,   n, a, i, line, out) {
 fmt_size() { echo "$1" | awk '/G/ { v = $1; sub(/G/, "", v); printf "%.1f GB", v; next } { v = $1; sub(/M/, "", v); v = v + 0; if (v >= 1024) printf "%.1f GB", v / 1024; else printf "%d MB", v }'; }
 pl() { if [ "$1" = 1 ]; then echo "$1 $2"; else echo "$1 ${3:-${2}s}"; fi; }
 # CPU in the unit Activity Monitor uses (100% = one core), plus the share of the whole Mac so the two are never confused
-cpu_txt() { awk -v p="$1" -v c="$CORES" 'BEGIN { m = p / c; printf "%.0f%% of one core (%s%% of the whole Mac)", p, (m < 10 ? sprintf("%.1f", m) : sprintf("%.0f", m)) }'; }
+cpu_txt() { awk -v p="$1" -v c="$CORES" 'BEGIN { m = p / c; printf "%.0f%% of one core (%s%% of the whole '"$MACH"')", p, (m < 10 ? sprintf("%.1f", m) : sprintf("%.0f", m)) }'; }
 fmt_k() { awk -v n="$1" 'BEGIN { if (n >= 1000) printf "%.1fk", n / 1000; else printf "%d", n }'; }
 
-rule() { uawk "$AWKLIB"'BEGIN { n = split(RULC, a, " "); m = W - 2; for (i = 0; i < m; i++) { k = int(i * n / m) + 1; printf "%s%s", (k != pk ? c256(a[k], 2) : ""), RUL; pk = k }; printf "%s\n", RST }'; }
-banner() {
-  uawk -v t="$1" "$AWKLIB"'BEGIN { s = "yare-doctor"; n = split(BAN, a, " "); for (i = 1; i <= length(s); i++) printf "%s%s%s", c256(a[int((i - 1) * n / length(s)) + 1], 36), BLD, substr(s, i, 1); printf "%s  %s%s%s\n", RST, DIM, t, RST }'
-  rule
-}
+rule() { local s; s=$(printf '%*s' "$COLS" ''); printf '%s%s%s\n' "$D" "${s// /$RUL}" "$X"; }
+banner() { printf '%syare-doctor%s  %s%s%s\n' "$B" "$X" "$D" "$1" "$X"; }
+# a heading: "AGENT SESSIONS" is written as "Agent sessions"
+heading() { printf '%s' "$1" | awk '{ s = tolower($0); s = toupper(substr(s, 1, 1)) substr(s, 2); n = split(s, w, " "); o = ""
+  for (i = 1; i <= n; i++) { k = w[i]; if (tolower(k) ~ /^(cpu|mcp|pc)$/) k = toupper(k); if (k == "mac") k = "Mac"; o = o (i > 1 ? " " : "") k }; print o }'; }
 # each section gets its own accent colour
 section() {
-  local t
-  case "$1" in
-    "WHAT STANDS OUT"|"NEEDS A LOOK") t=$R ;;
-    "AGENT SESSIONS") t=$CM ;;
-    "HOST APPS") t=$CB ;;
-    "WHO IS USING THE CPU") t=$CO ;;
-    "WHO HOLDS THE MOST MEMORY"|"MEMORY BY PROGRAM") t=$CP ;;
-    "BUILDS AND TESTS"|RESULT|TOOLS|PARSER|"THIS MAC") t=$G ;;
-    "THE SAME HELPER STARTED MANY TIMES"|"WHAT KEEPS THIS MAC AWAKE"|"POSSIBLE LEFTOVERS"|"BACKGROUND SERVICES"|KEYS) t=$Y ;;
-    "YOUR AGENTS"|"CODING AGENTS ON THIS MAC") t=$CM ;;
-    "USING THE CPU") t=$CO ;;
-    "ALL FINDINGS") t=$R ;;
-    "PROCESS TREE"|"APPS THAT RUN AGENTS"|MORE) t=$CB ;;
-    *) t=$C ;;
-  esac
-  if [ "${TABMODE:-0}" = 1 ]; then
-    local fill rl; fill=$(( ${COLS:-80} - 5 - ${#1} )); (( fill < 3 )) && fill=3
-    rl=$(printf '%*s' "$fill" ''); rl=${rl// /$RUL}
-    printf '\n%s%s%s %s%s%s%s %s%s%s\n' "$t" "$ACC" "$X" "$t" "$B" "$1" "$X" "$D" "$rl" "$X"
-    return
-  fi
-  printf '\n%s%s%s %s%s%s%s' "$t" "$ACC" "$X" "$B" "$t" "$1" "$X"
-  if [ -n "${2:-}" ]; then printf '  %s%s%s' "$D" "$2" "$X"; fi
+  printf '\n  %s%s%s' "$B" "$(heading "$1")" "$X"
+  if [ -n "${2:-}" ] && [ "${TABMODE:-0}" != 1 ]; then printf '  %s%s%s' "$D" "$2" "$X"; fi
   printf '\n'
 }
 
-# the one-line answer: how many things to act on, to look at, to know
+# the one-line answer. It counts exactly the lines listed below it (a finding whose short line is "-" is not listed)
 verdict() {
-  local n1 n2 n3
-  n1=$(printf '%s' "$NOTES" | awk -F'\t' '$1 == 1' | wc -l | tr -d ' ')
-  n2=$(printf '%s' "$NOTES" | awk -F'\t' '$1 == 2' | wc -l | tr -d ' ')
-  n3=$(printf '%s' "$NOTES" | awk -F'\t' '$1 == 3' | wc -l | tr -d ' ')
-  uawk -v a="$n1" -v l="$n2" -v g="$n3" -v hs="${HSCORE:-100}" -v hg="${HGRADE:-A}" "$AWKLIB"'BEGIN {
-    p = (a > 0) ? pill("r", "ACT ON IT") : (l > 0) ? pill("y", "WORTH A LOOK") : pill("g", "ALL CLEAR")
-    sep = "  " DIM MID RST "  "
-    gc = (hg == "A" || hg == "B") ? GRN : (hg == "C") ? YEL : (hg == "D") ? ORG : RED
-    printf "  %s  %s%d to act on%s%s%s%d worth a look%s%s%s%d good to know%s%s%shealth %s%s%d/100 %s%s\n", p, (a > 0 ? RED BLD : DIM), a, RST, sep, (l > 0 ? YEL BLD : DIM), l, RST, sep, (g > 0 ? CYA BLD : DIM), g, RST, sep, DIM, RST, gc BLD, hs, hg, RST
-  }'
+  uawk -v a="$(notes_at 1 | wc -l | tr -d ' ')" -v l="$(notes_at 2 | wc -l | tr -d ' ')" -v k="$(notes_at 3 | wc -l | tr -d ' ')" -v ns="$SESS_N" "$AWKLIB"'BEGIN {
+    more = (k > 0) ? ", " k " to know about" : ""
+    if (a > 0) h = RED BLD pl(a, "thing", "things") " to fix now" RST (l > 0 ? ", " l " to look at" : "") more
+    else if (l > 0) h = YEL BLD pl(l, "thing", "things") " to look at" RST more
+    else h = BLD "All good" RST (k > 0 ? ", " pl(k, "thing", "things") " to know about" : "")
+    print "  " h ". " (ns == 0 ? "No coding agent is running." : MAG pl(ns, "agent", "agents") RST " running.") }'
 }
+notes_at() { printf '%s' "$NOTES" | awk -F'\t' -v l="$1" '$1 == l && $3 != "-"'; } # the findings of one level that screens list
+has_notes() { [ -n "$(notes_at 1; notes_at 2; notes_at 3)" ]; }
 
+# one line per problem: what it is, and in a column of its own the command that helps (under it when it does not fit)
 print_notes() {
-  local lv max=${1:-999}
-  for lv in 1 2 3 4; do printf '%s' "$NOTES" | awk -F'\t' -v l="$lv" '$1 == l'; done | uawk -F'\t' -v max="$max" -v sp="${2:-0}" "$AWKLIB"'
-    { if (++cnt > max) next
-      k = ($1 == 1) ? "r" : ($1 == 2) ? "y" : ($1 == 3) ? "c" : "g"; t = ($1 == 1) ? "ACT " : ($1 == 2) ? "LOOK" : ($1 == 3) ? "INFO" : " OK "
-      n = split(wrap($2, W - 12, "       "), L, "\n")
-      for (i = 1; i <= n; i++) printf "  %s%s\n", (i == 1 ? pill(k, t) " " : ""), paint(L[i])
-      if (sp + 0) print "" }'
+  { notes_at 1; notes_at 2; notes_at 3; } | uawk -F'\t' "$AWKLIB"'
+    { n++; lv[n] = $1; t[n] = ($3 != "") ? $3 : $2; f[n] = $4 }
+    END {
+      room = W - 5
+      for (i = 1; i <= n; i++) if (f[i] != "" && ulen(t[i]) + 3 + ulen(f[i]) <= room && ulen(t[i]) > col) col = ulen(t[i])
+      for (i = 1; i <= n; i++) {
+        c = (lv[i] == 1) ? RED : (lv[i] == 2) ? YEL : DIM
+        d = (ON || lv[i] == 2) ? DOT : (lv[i] == 1) ? "!" : MID
+        m = split(wrap(t[i], room, ""), L, "\n")
+        beside = (f[i] != "" && m == 1 && ulen(t[i]) <= col && col + 3 + ulen(f[i]) <= room)
+        for (j = 1; j <= m; j++) printf "  %s%s%s %s%s\n", c, (j == 1 ? d : " "), RST, paint(beside ? pad(L[j], col) : L[j]), (beside ? "   " DIM f[i] RST : "")
+        if (f[i] != "" && !beside) printf "    %s%s%s\n", DIM, f[i], RST
+      }
+    }'
 }
 
 # ---- the machine at a glance ----
+# CPU and memory as two bars, split into agents (blue) and everything else, and only the other facts that matter right now
 dash() {
-  local ver chip used pw en swmb onbat=0
-  ver=${OSINFO%%,*}; chip=${OSINFO#*, }
-  used=$(( 100 - ${FREE:-100} ))
-  case $ENERGY in low) en="low power mode" ;; high) en="high power mode" ;; *) en="normal power mode" ;; esac
-  if [ "${PSRC:-}" = battery ]; then pw="on battery"; onbat=1; else pw="plugged in"; fi
-  swmb=$(echo "${SWAP:-0M}" | awk '/G/ { v = $1; sub(/G/, "", v); print v * 1024; next } { v = $1; sub(/M/, "", v); print v + 0 }')
-  uawk -v cpus="$CORES" -v load="${LOAD:-0}" -v inuse="$(awk -v a="${ALL_CPU:-0}" -v c="$CORES" 'BEGIN { printf "%.1f", a / c }')" -v used="$used" -v unp="$UN_PCT" -v untxt="$(cpu_txt "$UN_PTS")" -v ns="$SESS_N" -v chipname="$chip" -v ver="$ver" -v mem="$MEM_GB" -v up="${UPD:-?}" \
-    -v swap="$(fmt_size "${SWAP:-0M}")" -v swmb="$swmb" -v agmem="$(fmt_size "${AG_MB}M")" -v pw="$pw" -v onbat="$onbat" -v batt="${BATT:-}" -v en="$en" -v disk="${DISK:-?}" -v files="$(fmt_k "${F_OPEN:-0}")" -v procs="${P_NOW:-?}" -v compr="${COMPR:-}" -v gpu="${GPU:-}" -v gpugb="${GPU_GB:-}" -v mix="$(echo "$SCAN" | awk -F'\t' '$1 == "SESS" { split($2, a, "#"); c[a[1]]++ } END { for (k in c) printf "%s%s x%d", (n++ ? ", " : ""), k, c[k] }')" "$AWKLIB"'
-  function lbl(i, name, col,   a) { split(ICONS, a, " "); return col a[i] RST " " col BLD pad(name, 8) RST }
-  function blank(w,   s) { s = sprintf("%" w "s", ""); return s }
+  local swmb; swmb=$(echo "${SWAP:-0M}" | awk '/G/ { v = $1; sub(/G/, "", v); print v * 1024; next } { v = $1; sub(/M/, "", v); print v + 0 }')
+  uawk -v all="${ALL_CPU:-0}" -v ag="${AG_CPU:-0}" -v free="${FREE:-100}" -v agmb="${AG_MB:-0}" -v gb="$MEM_GB" -v swmb="$swmb" -v disk="${DISK:-}" -v bat="$([ "${PSRC:-}" = battery ] && echo "${BATT:-}")" -v low="$ENERGY" -v gpu="${GPU:-}" -v ns="${SESS_N:-0}" "$AWKLIB"'
+  function split_(f, g, w,   i, o, a, n) { # f of the bar is used, g of that by agents
+    if (f > 1) f = 1; if (g > f) g = f; n = int(f * w + 0.5); a = int(g * w + 0.5); if (g > 0.004 && a == 0) { a = 1; if (n < 1) n = 1 }; o = MAG
+    for (i = 1; i <= w; i++) { if (i == a + 1) o = o RST; if (i == n + 1) o = o emp(); o = o (i <= n ? FULL : EMPTY) }
+    return o RST
+  }
   BEGIN {
-    sep = " " DIM MID RST " "
-    printf "  %s %s%s%s%s%d cores%s%d GB%s%s%sup %s %s\n", lbl(1, "Mac", BLU), BLD, chipname, RST, sep, cpus, sep, mem, sep, ver, sep, up, (up == 1 ? "day" : "days")
-    pct = inuse + 0; if (pct > 100) pct = 100; l = lvl(pct, 70, 90)
-    hint = (load / cpus >= 1 && l == 0) ? "  " DIM "(load is high but little CPU is in use: the Mac may be waiting on disk or indexing)" RST : ""
-    print "  " lbl(2, "CPU", ORG) " " gbar(pct / 100, 20) " " chip(l, "calm", "busy", "overloaded") " " lcol(l) BLD sprintf("%.0f%%", pct) RST " in use now" sep "load " sprintf("%.1f", load) " on " cpus " cores" hint
-    ml = lvl(used, 80, 90); sl = lvl(swmb, 2048, 8192); if (used < 70) sl = 0; l = (sl > ml) ? sl : ml
-    t = sprintf("%s%s%d%%%s used%s%s%s%s swap%s", lcol(ml), BLD, used, RST, sep, lcol(sl), BLD swap, RST, "")
-    if (compr != "") t = t sep compr " GB compressed"
-    printf "  %s %s %s %s\n", lbl(3, "Memory", PNK), gbar(used / 100, 20), chip(l, "fine", "tight", "short"), t
-    if (gpu != "") { l = lvl(gpu, 70, 90); printf "  %s %s %s %s%s%d%%%s busy%s%s GB in use\n", lbl(4, "GPU", CYA), gbar(gpu / 100, 20), chip(l, "fine", "busy", "maxed"), lcol(l), BLD, gpu, RST, sep, gpugb }
-    l = lvl(unp, 25, 50)
-    printf "  %s %s %s %s%s%s%s%s%d%s\n", lbl(5, "Agents", MAG), gbar(unp / 100, 20), chip(l, "light", "noticeable", "heavy"), BLD, untxt, RST, sep, agmem sep, ns, (ns == 1 ? " session" : " sessions") (mix != "" ? " (" mix ")" : "")
-    if (onbat) { bl = (batt + 0 < 20) ? 2 : (batt + 0 < 40) ? 1 : 0; printf "  %s %s %s %s%s%s%%%s%s%s\n", lbl(6, "Power", YEL), gbar(1 - batt / 100, 20), chip(bl, "on battery", "on battery", "low battery"), lcol(bl), BLD, batt, RST, sep, en }
-    else printf "  %s %s %s %s\n", lbl(6, "Power", YEL), blank(20), chip(0, "plugged in", "", ""), en
-    l = (disk != "?") ? ((disk + 0 < 10) ? 2 : (disk + 0 < 25) ? 1 : 0) : 0
-    printf "  %s %s %s %s%s%s GB%s free\n", lbl(7, "Disk", BLU), blank(20), chip(l, "roomy", "getting full", "almost full"), lcol(l), BLD, disk, RST
-    printf "  %s %s %s%s%s%s files open%s%s processes\n", lbl(8, "System", GRY), blank(20), blank(13), BLD, files, RST, sep, procs
+    w = 40; c = all / NC; if (c > 100) c = 100; m = 100 - free
+    printf "  %s %s %s%4d%%%s%s\n", pad("CPU", 8), split_(c / 100, ag / NC / 100, w), (c >= 90 ? YEL BLD : BLD), c + 0.5, RST, (ns > 0 ? "  " DIM "agents " RST MAG cpu_of(ag) RST : "")
+    # swap is left out when the list below already says that memory is short
+    printf "  %s %s %s%4d%%%s%s%s\n", pad("Memory", 8), split_(m / 100, (gb > 0 ? agmb / 1024 / gb : 0), w), (m >= 90 ? YEL BLD : BLD), m, RST, (ns > 0 ? "  " DIM "agents " RST MAG mb(agmb) RST : ""), (swmb >= 1024 && !(swmb >= 2048 && free < 30) ? DIM ", swap " RST mb(swmb) : "")
+    s = ""
+    if (disk != "" && disk + 0 < 50 && disk + 0 >= 20) s = s ", " disk " GB of disk free"
+    if (bat != "") s = s ", " (bat + 0 < 20 ? YEL : "") "on battery at " bat "%" RST
+    if (low == "low") s = s ", " YEL "low power mode" RST
+    if (gpu != "" && gpu + 0 >= 50) s = s ", GPU " gpu "%"
+    if (s != "") printf "  %s %s\n", pad("", 8), substr(s, 3)
   }'
 }
 
 # ---- tables ----
+# what a session is doing, in a word or two; used by the agents table and by the tree
+DOINGLIB='
+function doing_read() {
+  if ($1 == "NOW") { now[$2] = $6; nowc[$2] = $4 }
+  else if ($1 == "WAIT") wt[$3] = 1
+  else if ($1 == "BLIST") { if ($3 == "-") { yc += $4; if ($5 + 0 >= ya) { ya = $5 + 0; yn = $7; yt = $6 } } else if (!($3 in bl) || $5 + 0 > ba[$3]) { bl[$3] = $7 " " $6; ba[$3] = $5 + 0 } }
+}
+function doing(s, forgot, quiet, last, listed,   d, x) { # sets DC to the colour
+  DC = ""
+  if (s in wt) { DC = YEL; return "waiting for you" }
+  if (s in bl) return "building: " bl[s]
+  if (forgot == 1) { DC = YEL; return listed ? "idle" : "looks forgotten" }
+  if ((s in now) && nowc[s] >= 1) { x = s; sub(/#.*/, "", x); return (now[s] == x) ? "working" : now[s] }
+  if (quiet >= 0 && quiet < 30) return "working"
+  DC = DIM
+  if (quiet >= 60) { x = last; sub(/ ago/, "", x); return "idle for " x }
+  return "idle"
+}
+function details(s, folder, branch, mcp, nest, stop, idn, idm, host,   x) {
+  x = folder
+  if (branch != "") x = x (x == "" ? "branch " : " on ") branch
+  if (host != "-" && host != "") x = x ", in " host
+  if (mcp > 0) x = x ", " pl(mcp, "MCP server", "MCP servers")
+  if (nest > 0) x = x ", " pl(nest, "nested agent", "nested agents")
+  if (stop > 0) x = x ", " stop " suspended"
+  if (idn > 0) x = x ", " pl(idn, "idle helper", "idle helpers") " holding " mb(idm)
+  sub(/^, /, "", x); return x
+}
+'
+# One row per agent, and one for you: who is doing what right now. $1 = how many rows, $2 = 1 for a line of details under each,
+# $3 = 1 when the list of findings is on the same screen (it then says which ones look forgotten)
 sessions_table() {
-  if (( SESS_N == 0 )); then printf '  %sNo coding agent found running.%s\n' "$D" "$X"; return; fi
-  uawk -F'\t' "$AWKLIB"'
+  if (( SESS_N == 0 )); then printf '  %sNo coding agent is running.%s\n' "$D" "$X"; return; fi
+  uawk -F'\t' -v lim="${1:-999}" -v more="${2:-0}" -v listed="${3:-0}" "$AWKLIB$DOINGLIB"'
     FNR == 1 { fi++ }
-    fi == 1 { n = split($2, a, "/"); fold[$1] = a[n]; next }
-    fi == 2 { fc[$1] = $2; next }
-    fi == 3 { br[$1] = $2; next }
-    fi == 4 { nin[$1] = $2; nout[$1] = $3; next }
-    fi == 5 { ver[$1] = $2; next }
-    $1 == "MCPS" { mcp[$2] = sprintf("%d MCP %s (%s)", $3, ($3 == 1 ? "server" : "servers"), mb($4)); next }
-    $1 == "NOW" { now[$2] = $6 " " sprintf("%.0f%%", $4) " for " $5; next }
-    $1 == "SESS" {
-      if (!hdr++) {
-        G = (W >= 98 ? "  " : " "); FW = W - 68 - 9 * length(G); if (FW < 10) FW = 10; if (FW > 26) FW = 26
-        print "  " DIM "  " pad("SESSION", 10) G pad("FOLDER", FW) G pad("HOST", 10) G rp("RUNNING", 7) G rp("ACTIVE", 7) G rp("PROCS", 5) G rp("CPU", 6) G rp("MEMORY", 8) G rp("FILES", 5) G rp("BUILDS", 6) RST
-      }
-      files = ($2 in fc) ? fc[$2] : "-"
-      sc = scol($2)
-      dc = ($12 == 1) ? RED : ($16 >= 0 && $16 < 30) ? GRN : ($16 >= 0 && $16 < 600) ? CYA : ($16 >= 0 && $16 < 7200) ? DIM : ($16 >= 0) ? YEL : DIM
-      print "  " dc DOT RST " " sc BLD pad($2, 10) RST G BLU pad(($3 in fold) ? fold[$3] : "-", FW) RST G scol($15) pad($15, 10) RST G rp($4, 7) G dc rp($18, 7) RST G rp($5, 5) G heat($6, 50, 100) rp(sprintf("%.1f%%", $6), 6) RST G heat($7, 1500, 4000) rp(mb($7), 8) RST G heat(files, 2000, 8000) rp(files, 5) RST G ($11 > 0 ? YEL : DIM) rp($11, 6) RST
-      s = ""
-      if ($3 in ver) s = s GRY "v" ver[$3] RST "  "
-      if ($3 in br) s = s CYA "on " br[$3] RST "  "
-      if ($2 in mcp) s = s MAG mcp[$2] RST "  "
-      if (($2 in nin) && nin[$2] + nout[$2] >= 5242880) s = s BLU "network " mb(nin[$2] / 1048576) " in, " mb(nout[$2] / 1048576) " out" RST "  "
-      if ($2 in now) s = s GRN "now" RST DIM ": " now[$2] RST "  "
-      if ($12 == 1) s = s pill("r", "looks forgotten") " "
-      if ($13 > 0) s = s pill("y", $13 " suspended") " "
-      if ($14 > 0) s = s MAG pl($14, "nested agent", "nested agents") RST "  "
-      if ($9 > 0) s = s YEL pl($9, "idle helper", "idle helpers") RST DIM " holding " mb($10) RST "  "
-      if ($8 >= 5) s = s DIM sprintf("used %d CPU-min", $8) RST
-      if (s != "") printf "      %s%s%s %s\n", DIM, ARR, RST, s
-    }
-    END { if (hdr) printf "  %s%s active now%s  %s%s recent%s  %s%s idle%s  %s%s idle over 2 h%s  %s%s looks forgotten%s\n", GRN, DOT, RST, CYA, DOT, RST, DIM, DOT, RST, YEL, DOT, RST, RED, DOT, RST }' <(printf '%s\n' "$FOLDERS") <(printf '%s\n' "$FILES") <(printf '%s\n' "$BRANCHES") <(printf '%s\n' "$NETSESS") <(printf '%s\n' "$VERSIONS") <(echo "$SCAN")
+    fi == 1 { if (NF == 2) { n = split($2, a, "/"); fold[$1] = a[n] } next }
+    fi == 2 { br[$1] = $2; next }
+    $1 == "SESS" { l[++ns] = $2; root[$2] = $3; open[$2] = $4; cpu[$2] = $6; mem[$2] = $7; idn[$2] = $9; idm[$2] = $10; forgot[$2] = $12; stop[$2] = $13; nest[$2] = $14; host[$2] = $15; quiet[$2] = $16; last[$2] = $18; next }
+    $1 == "MCPS" { mcp[$2] = $3; next }
+    { doing_read() }
+    END {
+      AW = 8; for (i = 1; i <= ns && i <= lim; i++) { s = l[i]; if (ulen(s) > AW) AW = ulen(s); f = (root[s] in fold) ? fold[root[s]] : ""; if (f != "" && ulen(f) > FW) FW = ulen(f) }
+      if (AW > 14) AW = 14
+      if (FW > 0 && FW < 6) FW = 6
+      most = W - 52 - AW; if (most > 18) most = 18; if (FW > most) FW = most
+      FC = FW ? FW + 2 : 0
+      DW = W - 2 - AW - 2 - FC - 6 - 2 - 8 - 2 - 7 - 1; if (DW > 30) DW = 30
+      print "  " DIM pad("Agent", AW) "  " (FW ? pad("Folder", FW) "  " : "") pad("Doing", DW) rp("CPU", 6) "  " rp("Memory", 8) "  " rp("Open", 7) RST
+      for (i = 1; i <= ns && i <= lim; i++) { s = l[i]; f = (root[s] in fold) ? fold[root[s]] : ""
+        d = doing(s, forgot[s], quiet[s], last[s], listed)
+        print "  " MAG pad(s, AW) RST "  " (FW ? pad(f, FW) "  " : "") DC pad(d, DW) RST rp(cpu_of(cpu[s]), 6) "  " heat(mem[s], 1500, 4000) rp(mb(mem[s]), 8) RST "  " DIM rp(open[s], 7) RST
+        if (more + 0) { x = details(s, "", (root[s] in br) ? br[root[s]] : "", mcp[s], nest[s], stop[s], idn[s], idm[s], host[s]); if (x != "") print "    " DIM fit(x, W - 6) RST } }
+      if (ns > lim) print "  " DIM "and " (ns - lim) " more on the Agents tab" RST
+      if (yn != "") print "  " YEL pad("You", AW) RST "  " (FW ? pad("", FW) "  " : "") pad("building: " yn " " yt, DW) rp(cpu_of(yc), 6)
+    }' <(printf '%s\n' "$FOLDERS") <(printf '%s\n' "$BRANCHES") <(echo "$SCAN")
 }
 
 apps_table() {
   local ap; ap=$(echo "$SCAN" | awk -F'\t' '$1 == "HOSTAPP"' | sort -t"$TAB" -k4 -nr | head -5)
-  [ -z "$ap" ] && return
-  section "HOST APPS" "the app each session runs in, counting all its windows and helper processes"
-  echo "$ap" | uawk -F'\t' "$AWKLIB"'{ nm[NR] = $2; cpu[NR] = $4; mem[NR] = $5; np[NR] = $6; ns[NR] = $7; sc[NR] = $8; if ($4 > mx) mx = $4 }
-    END {
-      NW = (W >= 104 ? 36 : 26)
-      print "  " DIM "  " pad("APP", NW) "  " pad("", 8) " " rp("CPU", 7) " " rp("MEMORY", 9) "  " rp("PROCS", 5) "  " rp("SESSIONS", 8) "  " rp("AGENTS", 7) RST
-      for (i = 1; i <= NR; i++) print "  " scol(nm[i]) DOT RST " " scol(nm[i]) BLD pad(nm[i], NW) RST "  " heat(cpu[i], 100, 250) bar(cpu[i] / (mx > 0 ? mx : 1), 8) RST " " heat(cpu[i], 100, 250) rp(sprintf("%.1f%%", cpu[i]), 7) RST " " heat(mem[i], 2000, 6000) rp(mb(mem[i]), 9) RST "  " rp(np[i], 5) "  " MAG rp(ns[i], 8) RST "  " CYA rp(sprintf("%.1f%%", sc[i]), 7) RST
-    }'
+  [ -n "$ap" ] || return 0
+  section "APPS THE AGENTS RUN IN" "with all their windows, yours included"
+  echo "$ap" | uawk -F'\t' "$AWKLIB"'BEGIN { NW = W - 46; if (NW > 40) NW = 40; print "  " DIM pad("App", NW) "  " rp("CPU", 6) "  " rp("Memory", 9) "  Agents" RST }
+    { print "  " pad($2, NW) "  " rp(cpu_of($4), 6) "  " rp(mb($5), 9) "  " MAG $7 RST }'
 }
 
-cpu_table() {
-  local top; top=$(echo "$SCAN" | awk -F'\t' '$1 == "TOP" { k = $3 SUBSEP $6; c[k]++; cpu[k] += $4; mem[k] += $5; if (!(k in pid)) pid[k] = $2; own[k] = $3; nm[k] = $6 }
-    END { for (k in c) printf "TOP\t%s\t%s\t%.1f\t%d\t%s%s\n", pid[k], own[k], cpu[k], mem[k], nm[k], (c[k] > 1 ? " x" c[k] : "") }' | sort -t"$TAB" -k4 -nr | head -6)
-  if [ -z "$top" ]; then printf '  %sNothing above 1%% CPU.%s\n' "$D" "$X"; return; fi
-  echo "$top" | uawk -F'\t' "$AWKLIB"'
-    { name[NR] = $6; cpu[NR] = $4; mem[NR] = $5; own[NR] = $3; if ($4 > mx) mx = $4 }
+# One table: the busiest processes and the biggest memory holders, each once. Under it, only what the table does not show:
+# programs whose many small copies add up.
+procs_table() {
+  echo "$SCAN" | uawk -F'\t' "$AWKLIB"'
+    $1 == "TOP" { p = $2; own[p] = $3; cpu[p] = $4; mem[p] = $5; nm[p] = $6; next }
+    $1 == "MEM" { p = $2; big[p] = 1; if (!(p in nm)) { own[p] = $3; mem[p] = $4; nm[p] = $5; cpu[p] = $6 + 0 } next }
+    $1 == "LEFT" { left[$2] = 1; next }
+    $1 == "BLIST" { if ($3 == "-") mine[$2] = 1; next }
+    $1 == "GRP" { gn[++ng] = $2; gc[ng] = $3; gm[ng] = $4; ga[ng] = $6; next }
+    $1 == "DUP" { split($2, w, " "); dup[w[1]] += $3; next }
+    function best(by, filter,   k, b) { b = ""; for (k in cnt) if (!(k in pick) && filter[k] && (b == "" || by[k] > by[b] || (by[k] == by[b] && k < b))) b = k; return b }
     END {
-      NW = (W >= 104 ? 40 : W - 48)
-      print "  " DIM "  " pad("PROCESS", NW) "  " pad("", 8) " " rp("CPU", 7) " " rp("MEMORY", 9) "  " "STARTED BY" RST
-      for (i = 1; i <= NR; i++) {
-        a = (own[i] != "-")
-        print "  " (a ? scol(own[i]) DOT : DIM "○") RST " " (a ? scol(own[i]) : "") pad(name[i], NW) RST "  " heat(cpu[i], 100, 250) bar(cpu[i] / mx, 8) RST " " heat(cpu[i], 100, 250) rp(sprintf("%.1f%%", cpu[i]), 7) RST " " heat(mem[i], 2000, 6000) rp(mb(mem[i]), 9) RST "  " (a ? scol(own[i]) BLD own[i] RST : DIM "not an agent" RST)
+      for (p in nm) {
+        o = (own[p] != "-") ? own[p] : (p in left) ? "left" : (p in mine) ? "you" : "-"
+        k = nm[p] SUBSEP o; cnt[k]++; c[k] += cpu[p]; m[k] += mem[p]; name[k] = nm[p]; who[k] = o
+        if (cpu[p] >= 1) busy[k] = 1
+        if (p in big) heavy[k] = 1
       }
-    }'
-  if [ "${TABMODE:-0}" = 1 ]; then
-    awk -v a="$AG_CPU" -v t="$ALL_CPU" -v c="$CORES" -v d="$D" -v x="$X" -v b="$B" 'BEGIN { g = a / c; o = (t - a) / c; if (o < 0) o = 0; printf "  %sAgents use %s%.1f%%%s of the Mac, everything else %s%.0f%%%s%s\n", d, b, g, x d, b, o, x d, x }'
-    return
-  fi
-  printf '  %sAgent processes: %s%s%s. Everything else: %s%s%s.%s\n' "$D" "$X$B$G" "$(cpu_txt "$AG_CPU")" "$X$D" "$X$B$Y" "$(cpu_txt "$(awk -v a="$ALL_CPU" -v g="$AG_CPU" 'BEGIN { v = a - g; if (v < 0) v = 0; print v }')")" "$X$D" "$X"
-}
-
-mem_table() {
-  local mt; mt=$(echo "$SCAN" | awk -F'\t' '$1 == "MEM"' | sort -t"$TAB" -k4 -nr | head -5)
-  [ -z "$mt" ] && return
-  section "WHO HOLDS THE MOST MEMORY" "300 MB or more each"
-  echo "$mt" | uawk -F'\t' "$AWKLIB"'
-    { name[NR] = $5; mem[NR] = $4; own[NR] = $3; if ($4 > mx) mx = $4 }
-    END {
-      NW = (W >= 104 ? 40 : 30)
-      print "  " DIM "  " pad("PROCESS", NW) "  " pad("", 8) " " rp("MEMORY", 9) "  " "STARTED BY" RST
-      for (i = 1; i <= NR; i++) {
-        a = (own[i] != "-")
-        print "  " (a ? scol(own[i]) DOT : DIM "○") RST " " (a ? scol(own[i]) : "") pad(name[i], NW) RST "  " heat(mem[i], 2000, 6000) bar(mem[i] / mx, 8) RST " " heat(mem[i], 2000, 6000) rp(mb(mem[i]), 9) RST "  " (a ? scol(own[i]) BLD own[i] RST : DIM "not an agent" RST)
-      }
+      for (i = 1; i <= 6; i++) { k = best(c, busy); if (k == "") break; pick[k] = 1; row[++n] = k }
+      for (i = 1; i <= 4; i++) { k = best(m, heavy); if (k == "") break; pick[k] = 1; row[++n] = k }
+      for (i = 2; i <= n; i++) { t = row[i]; for (j = i - 1; j > 0 && (c[row[j]] < c[t] || (c[row[j]] == c[t] && m[row[j]] < m[t])); j--) row[j + 1] = row[j]; row[j + 1] = t }
+      NW = W - 46; if (NW > 34) NW = 34
+      if (!n) print "  " DIM "Nothing is using more than 1% of a core." RST
+      else print "  " DIM pad("Process", NW) "  " rp("CPU", 6) "  " rp("Memory", 9) "  " "Started by" RST
+      for (i = 1; i <= n; i++) { k = row[i]; o = who[k]; shown[name[k]] += cnt[k]
+        by = (o == "-") ? DIM "not an agent" RST : (o == "you") ? YEL "you" RST : (o == "left") ? YEL "a closed agent" RST : MAG o RST
+        print "  " pad(name[k] (cnt[k] > 1 ? " x" cnt[k] : ""), NW) "  " rp(cpu_of(c[k]), 6) "  " rp(mb(m[k]), 9) "  " by }
+      for (i = 2; i <= ng; i++) for (j = i; j > 1 && gm[j] > gm[j - 1]; j--) { t = gn[j]; gn[j] = gn[j-1]; gn[j-1] = t; t = gc[j]; gc[j] = gc[j-1]; gc[j-1] = t; t = gm[j]; gm[j] = gm[j-1]; gm[j-1] = t; t = ga[j]; ga[j] = ga[j-1]; ga[j-1] = t }
+      h = 0
+      for (i = 1; i <= ng && h < 5; i++) {
+        if (shown[gn[i]] >= gc[i] || dup[gn[i]] >= gc[i]) continue
+        if (!h++) printf "\n  %sMany copies add up%s\n  %s%s  %s  %s  %s%s\n", BLD, RST, DIM, pad("Program", NW), rp("Copies", 6), rp("Memory", 9), "In agents", RST
+        print "  " pad(gn[i], NW) "  " rp(gc[i], 6) "  " rp(mb(gm[i]), 9) "  " (ga[i] > 0 ? MAG ga[i] " of " gc[i] RST : DIM "none" RST) }
     }'
 }
 
 footer() {
-  local fw=$(( ${COLS:-100} > 100 ? 100 : ${COLS:-100} - 2 ))
-  (( fw < 40 )) && fw=40
-  printf '\n%s%s%s\n' "$D" "$(printf '%s' 'A rough snapshot, not a benchmark: the idle, leftover and runaway checks are heuristics. CPU is measured over about a second, so a short spike can be missed or caught.' | fold -s -w "$fw")" "$X"
-  printf '%s%s%s\n' "$D" "$(printf '%s' 'More: yare-doctor tree (every process), cleanup, watch 60 (while an agent builds), live, share, help all.' | fold -s -w "$fw")" "$X"
-  if (( SHARE )); then
-    section "PASTE-ABLE SUMMARY" "counts only: no paths, user names or commands"
-    echo "$1"
-  fi
-  local age_days; age_days=$(( ( $(date +%s) - $(date -j -f %Y-%m-%d "$RELEASED" +%s 2>/dev/null || date +%s) ) / 86400 ))
-  if (( age_days > 120 )); then printf '\n%sThis copy is %s days old (version %s). Newer versions detect more agents; check %s%s\n' "$D" "$age_days" "$VERSION" "https://github.com/Yare-Org/yare-doctor" "$X"; fi
-  printf '\n%sWe would like to hear what it found. Yare is an early prototype Mac tool, not released yet:%s\n%s%s%s%s\n' "$D" "$X" "$C$U" "$LINK" "$X" ""
+  if (( SHARE )); then section "PASTE-ABLE SUMMARY" "counts only: no paths, user names or commands"; echo "$1"; fi
+  local age_days; age_days=$(( ( $(date +%s) - $(if [ "$OS" = mac ]; then date -j -f %Y-%m-%d "$RELEASED" +%s; else date -d "$RELEASED" +%s; fi 2>/dev/null || date +%s) ) / 86400 ))
+  if (( age_days > 120 )); then printf '\n  %sThis copy is %s days old (version %s). Newer versions detect more agents: https://github.com/Yare-Org/yare-doctor%s\n' "$D" "$age_days" "$VERSION" "$X"; fi
+  printf '\n  %sNext: yare-doctor week, today, cleanup, worktrees, help%s\n' "$D" "$X"
+  printf '  %sYare, an early prototype Mac app so agents take turns:%s\n  %s%s%s\n' "$D" "$X" "$D" "$LINK" "$X"
 }
 
-sec_needs() {
-  if (( RUN_N + STUCK_N > 0 )); then
-    section "NEEDS A LOOK" "inside agent sessions"
-    echo "$SCAN" | uawk -F'\t' "$AWKLIB"'
-      $1 == "RUN" { printf "  %s %s%s%s is at %s%s%% CPU%s after running %s: it may be stuck in a loop %s(started by %s%s%s, pid %s)%s\n", pill("r", "LOOP?"), BLD, pad($6, 22), RST, RED BLD, $4, RST, $5, DIM, scol($3) BLD, $3, RST DIM, $2, RST }
-      $1 == "STUCK" { printf "  %s %s%s%s is %s %s(started by %s%s%s, pid %s): %s%s\n", pill("y", ($4 == "Z" ? "ZOMBIE" : "PAUSED")), BLD, pad($5, 22), RST, ($4 == "Z" ? "a zombie" : "suspended"), DIM, scol($3) BLD, $3, RST DIM, $2, ($4 == "Z" ? "already finished, waiting for its parent" : "it still holds its memory"), RST }'
-  fi
-}
-sec_groups() {
-  local gt; gt=$(echo "$SCAN" | awk -F'\t' '$1 == "GRP"' | sort -t"$TAB" -k4 -nr | head -5)
-  if [ -n "$gt" ]; then
-    section "MEMORY BY PROGRAM" "counted together by program name; the count is exact, memory is an upper bound (shared pages are counted per copy)"
-    echo "$gt" | uawk -F'\t' "$AWKLIB"'{ nm[NR] = $2; cnt[NR] = $3; mem[NR] = $4; cpu[NR] = $5; ag[NR] = $6; if ($4 > mx) mx = $4 }
-      END { printf "  %s%-30s  %-8s %6s %9s  %s%s\n", DIM, "PROGRAM", "", "COUNT", "MEMORY", "IN AGENTS", RST
-        for (i = 1; i <= NR; i++) printf "  %s%-30s%s  %s%s%s %6d %s%9s%s  %s\n", (ag[i] > 0 ? BLD : ""), pad(nm[i], 30), RST, heat(mem[i], 2000, 6000), bar(mem[i] / mx, 8), RST, cnt[i], heat(mem[i], 2000, 6000), mb(mem[i]), RST, (ag[i] > 0 ? MAG BLD ag[i] " of " cnt[i] RST : DIM "none" RST) }'
-  fi
-}
-sec_builds() {
-  section "BUILDS AND TESTS" "agent-started and yours"
-  printf '  %s%s%s %-34s %s%3d%s   %s%s%% CPU%s\n' "$CM" "$DOT" "$X" "started by an agent" "$B$CM" "$B_AGENT" "$X" "$D" "$B_AGENT_CPU" "$X"
-  printf '  %s%s%s %-34s %s%3d%s   %s%s%% CPU%s\n' "$CB" "$DOT" "$X" "not under any agent (likely yours)" "$B$CB" "$B_OWN" "$X" "$D" "$B_OWN_CPU" "$X"
-  if (( B_AGENT > 0 && B_OWN > 0 )); then printf '  %s COLLIDING %s  both kinds are running at the same time right now\n' "$PILL_Y" "$X"; fi
-  if (( B_AGENT + B_OWN > 0 )); then
-    echo "$SCAN" | awk -F'\t' '$1 == "BLIST"' | sort -t"$TAB" -k5 -nr | head -6 | uawk -F'\t' "$AWKLIB"'{ if (!h++) printf "  %s%-26s %7s %7s  %s%s\n", DIM, "RUNNING NOW", "CPU", "FOR", "STARTED BY", RST
-      printf "  %s%s%s %s%-26s%s %s%6.1f%%%s %7s  %s\n", ($3 == "-" ? BLU : scol($3)), DOT, RST, BLD, pad($7, 26), RST, heat($4, 100, 250), $4, RST, $6, ($3 == "-" ? BLU "you (not under an agent)" RST : scol($3) BLD $3 RST) }'
-  fi
-}
 sec_helpers() {
-  if (( DUP_N > 0 )); then
-    section "THE SAME HELPER STARTED MANY TIMES" "3 or more inside agent sessions; memory is an upper bound (shared pages are counted per copy)"
-    echo "$SCAN" | awk -F'\t' '$1 == "DUP"' | sort -t"$TAB" -k3 -nr | head -5 | uawk -F'\t' "$AWKLIB"'{ printf "  %s%3d x%s  %-34s %s%9s%s  %sacross %s%s\n", YEL BLD, $3, RST, pad($2, 34), heat($4, 500, 2000), mb($4), RST, DIM, pl($5, "session", "sessions"), RST }'
-  fi
+  (( DUP_N > 0 )) || return 0
+  section "THE SAME HELPER, STARTED MANY TIMES"
+  echo "$SCAN" | awk -F'\t' '$1 == "DUP"' | sort -t"$TAB" -k3 -nr | head -5 | uawk -F'\t' "$AWKLIB"'{ print "  " pad($2, 34) "  " rp($3 " copies", 10) "  " rp(mb($4), 8) "  " DIM "in " pl($5, "session", "sessions") RST }'
 }
 sec_ports() {
-  if (( PORT_N > 0 )); then
-    section "PORTS HELD OPEN" "by agent sessions, or things they left behind"
-    echo "$PORTS" | uawk -F'\t' "$AWKLIB"'{ printf "  %s:%-6s%s %-14s %s\n", CYA BLD, $2, RST, pad($1, 14), ($3 == "leftover" ? YEL "no parent: looks left over" RST : scol($3) BLD $3 RST) }'
-  fi
+  (( PORT_N > 0 )) || return 0
+  section "PORTS IN USE"
+  echo "$PORTS" | uawk -F'\t' "$AWKLIB"'{ print "  " BLD pad($2, 6) RST "  " pad($1, 20) "  " ($3 == "leftover" ? YEL "left behind" RST : MAG $3 RST) }'
 }
 sec_awake() {
-  if [ -n "$AWAKE" ]; then
-    section "WHAT KEEPS THIS MAC AWAKE" "apart from macOS itself"
-    echo "$AWAKE" | uawk -F'\t' "$AWKLIB"'NF { k = $1 SUBSEP $4; if (!(k in seen)) { seen[k] = 1; ord[++n] = k; nm[k] = $1; ow[k] = $4; du[k] = $3 } kinds[k] = (k in kinds) ? ((index(kinds[k], $2) ? kinds[k] : kinds[k] " and " $2)) : $2 }
-      END { for (i = 1; i <= n; i++) { k = ord[i]; printf "  %s%s%s  keeps the %s awake %s(%s)%s  %s\n", YEL, pad(nm[k], 14), RST, kinds[k], DIM, du[k], RST, (ow[k] == "-" ? DIM "not an agent" RST : scol(ow[k]) BLD ow[k] RST) } }'
-  fi
+  [ -n "$AWAKE" ] || return 0
+  section "KEEPING THIS $(echo "$MACH" | tr a-z A-Z) AWAKE"
+  echo "$AWAKE" | uawk -F'\t' "$AWKLIB"'NF { k = $1 SUBSEP $4; if (k in seen) next; seen[k] = 1; print "  " pad($1, 20) "  " DIM pad($3, 10) RST "  " ($4 == "-" ? DIM "not an agent" RST : MAG $4 RST) }'
 }
-sec_left() {
-  if (( LEFT_N > 0 )); then
-    section "POSSIBLE LEFTOVERS" "no parent, alive over 30 minutes: may be from sessions that ended"
-    echo "$SCAN" | uawk -F'\t' "$AWKLIB"'$1 == "LEFT" { if (!h++) printf "  %s%8s %6s %9s %-10s %-10s %s%s\n", DIM, "PID", "CPU", "MEMORY", "RUNNING", "CPU USED", "COMMAND", RST; printf "  %8s %5s%% %9s %-10s %-10s %s\n", $2, $3, mb($4), $5, $7, fit($6, W - 55) }'
-    printf '  %sCheck before closing any. To close one: kill PID. This script never does.%s\n' "$D" "$X"
-  fi
+machine_line() { echo "${OSINFO#*, }, $CORES cores, $MEM_GB GB, ${OSINFO%%,*}"; }
+processes_mode() {
+  prepare; banner "processes $MID $(machine_line)"
+  echo; procs_table; sec_helpers; apps_table; sec_ports; sec_awake
 }
-
 snapshot() {
   prepare
 
@@ -1227,52 +1381,60 @@ snapshot() {
     return
   fi
 
-  banner "$VERSION $MID read-only $MID nothing was changed"
+  banner "$(machine_line)"
   echo
   verdict
   echo
   dash
-  section "WHAT STANDS OUT"
-  print_notes
-  section "AGENT SESSIONS" "each agent and everything it started"
-  sessions_table
-  local idle_installed; idle_installed=$(installed_scan | awk -F'\t' '$3 == 0 { printf "%s%s", (n++ ? ", " : ""), $1 }')
-  if [ -n "$idle_installed" ]; then printf '  %sInstalled here, not running: %s  (yare-doctor installed shows where)%s\n' "$D" "$idle_installed" "$X"; fi
-  apps_table
-  section "WHO IS USING THE CPU" "measured over about a second; the owner is the agent session that started it"
-  cpu_table
-  mem_table
-  sec_needs
-  sec_groups
-  sec_builds
+  if (( SESS_N > 0 )); then section "AGENTS"; sessions_table 999 1 1; fi
+  if has_notes; then echo; print_notes; fi
+  section "PROCESSES" "measured over about a second"
+  procs_table
   sec_helpers
   sec_ports
   sec_awake
-  sec_left
+  sec_services
+  sec_unknown
+  installed_line
   footer "$( (( SHARE )) && share_line )"
 }
 
-# ---- --watch: a table that fills in as it samples, then a short result ----
+# ---- --watch: a table that fills in as it samples, then the answer: did an agent's build run at the same time as yours? ----
+# Two lanes on one time scale, one mark per sample: your builds above, the agents' below. $1, $2 = a 0 or 1 per sample
+watch_lanes() {
+  uawk -v you="$1" -v ag="$2" "$AWKLIB"'
+    function lane(name, v, other, col,   n, a, b, i, k, w, s, on, both) {
+      n = split(v, a, " "); split(other, b, " "); w = (n < W - 14) ? n : W - 14; s = ""
+      if (n && w * 2 <= W - 14 && n <= 24) k = 2; else k = 1
+      for (i = 1; i <= w * k; i++) {
+        on = a[int((i - 1) * n / (w * k)) + 1]; both = on && b[int((i - 1) * n / (w * k)) + 1]
+        s = s (on ? (both ? YEL : col) FULL : DIM EMPTY) RST
+      }
+      printf "  %s%-8s%s %s\n", BLD, name, RST, s
+    }
+    BEGIN { lane("You", you, ag, ""); lane("Agents", ag, you, MAG); if (index(you, "1") && index(ag, "1")) printf "  %-8s %s%s%s %sat the same time%s\n", "", YEL, FULL, RST, DIM, RST }'
+}
 watch_mode() {
-  local samples=$(( WATCH_SECS / INTERVAL )) i
+  local samples=$(( WATCH_SECS / INTERVAL )) i taken=0 stop=0 t_start next you_s="" ag_s=""
   local peak_agents=0 peak_ab=0 peak_ob=0 peak_load=0 peak_sess=0 overlap=0 agent_build_samples=0 own_build_samples=0
-  local sstat="" squeezed=0 busy=0 rows="" srows="" first_mem="" last_mem=0 allpids="" n0="" spk="" roots_first="" roots_all="" roots_last="" prows=""
+  local sstat="" squeezed=0 busy=0 rows="" srows="" first_mem="" last_mem=0 allpids="" n0="" roots_first="" roots_all="" roots_last="" prows=""
   local swap_start; swap_start=$(swap_used)
   if (( ! JSON )); then
-    banner "$VERSION $MID watching for ${WATCH_SECS}s $MID a sample every ${INTERVAL}s $MID read-only"
-    printf '%sUse your Mac and your agents as you normally do.%s\n\n' "$D" "$X"
-    printf '  %s%-9s %-23s %6s %9s %13s %12s%s\n' "$D" "TIME" "AGENTS+APPS, % OF MAC" "LOAD" "SESSIONS" "AGENT BUILDS" "YOUR BUILDS" "$X"
+    banner "watching for ${WATCH_SECS} seconds"
+    printf '\n  Build something while your agents work. %sCtrl-C stops early.%s\n\n' "$D" "$X"
+    printf '  %s%-9s  %11s  %12s  %11s%s\n' "$D" "Time" "Agents, CPU" "Agent builds" "Your builds" "$X"
   fi
+  t_start=$(date +%s)
+  trap 'stop=1' INT
   for (( i = 1; i <= samples; i++ )); do
     SCAN=$(scan)
+    (( stop )) && break   # Ctrl-C landed in the middle of this sample: leave it out
     local a ab ob l ns allc agc sp
     a=$(total AGENT "" 3); ab=$(total BUILD agent 3); ob=$(total BUILD own 3); l=$(load1); ns=$(count SESS)
-    allc=$(total TOT "" 2); agc=$(total TOT "" 7); sp=$(pct "$agc")
-    spk="$spk $sp"
+    allc=$(total TOT "" 2); agc=$(total TOT "" 4); sp=$(pct "$agc")
     if (( ! JSON )); then
       uawk -v t="$(date +%H:%M:%S)" -v sp="$sp" -v l="${l:-0}" -v cores="$CORES" -v ns="$ns" -v ab="$ab" -v ob="$ob" "$AWKLIB"'BEGIN {
-        mark = (ab > 0 && ob > 0) ? "  " pill("y", "COLLIDING") : ""
-        printf "  %s%-9s%s %s %s%5s%%%s %s%6s%s %9s %s%13s%s %s%12s%s%s\n", DIM, t, RST, gbar(sp / 100, 16), heat(sp, 25, 50), sp, RST, heat(l / cores * 100, 70, 100), l, RST, ns, (ab > 0 ? MAG BLD : DIM), ab, RST, (ob > 0 ? BLU BLD : DIM), ob, RST, mark }'
+        printf "  %s%-9s%s  %11s  %s%12s%s  %s%11s%s%s\n", DIM, t, RST, sp "%", (ab > 0 ? MAG BLD : DIM), ab, RST, (ob > 0 ? YEL BLD : DIM), ob, RST, (ab > 0 && ob > 0 ? "  " YEL "at the same time" RST : "") }'
     fi
     (( a > peak_agents )) && peak_agents=$a
     (( ns > peak_sess )) && peak_sess=$ns
@@ -1282,6 +1444,7 @@ watch_mode() {
     (( ab > 0 )) && agent_build_samples=$((agent_build_samples + 1))
     (( ob > 0 )) && own_build_samples=$((own_build_samples + 1))
     (( ab > 0 && ob > 0 )) && overlap=$((overlap + 1))
+    you_s="$you_s $(( ob > 0 ))"; ag_s="$ag_s $(( ab > 0 ))"; taken=$i
     # "busy": the Mac is at 80% or more of its CPU; "squeezed": busy and agents are at least a third of that load
     if awk -v a="$allc" -v g="$agc" -v c="$CORES" 'BEGIN { exit !(a / c >= 80) }'; then
       busy=$((busy + 1))
@@ -1296,15 +1459,20 @@ watch_mode() {
     last_mem=$(total TOT "" 5); [ -z "$first_mem" ] && first_mem=$last_mem
     local pl; pl=$(echo "$SCAN" | awk -F'\t' '$1 == "MAP" && $3 != "leftover" { print $2 }')
     allpids="${allpids}${pl}"$'\n'; [ -z "$n0" ] && n0=$(echo "$pl" | awk 'NF { n++ } END { print n + 0 }')
-    (( i < samples )) && sleep "$INTERVAL"
+    # Samples start INTERVAL seconds apart, however long each one takes, so a 60 second watch takes about 60 seconds
+    if (( i < samples )); then next=$(( t_start + i * INTERVAL - $(date +%s) )); (( next > 0 )) && sleep "$next"; fi
+    (( stop )) && break
   done
+  trap - INT
+  if (( taken == 0 )); then echo "Stopped before the first sample." >&2; exit 130; fi
+  (( stop && ! JSON )) && printf '\n'
+  samples=$taken; WATCH_SECS=$(( taken * INTERVAL ))
   gather
   local swap_end; swap_end=$(swap_used)
   local ov_s=$(( overlap * INTERVAL )) ab_s=$(( agent_build_samples * INTERVAL )) ob_s=$(( own_build_samples * INTERVAL ))
   local sq_s=$(( squeezed * INTERVAL )) busy_s=$(( busy * INTERVAL ))
   local mins; mins=$(echo "$rows" | awk -v iv="$INTERVAL" 'NF { all += $1; ag += $2 } END { printf "%.1f %.1f", ag / 100 * iv / 60, (all - ag) / 100 * iv / 60 }')
   local ag_min=${mins% *} oth_min=${mins#* }
-  local busiest; busiest=$(echo "$srows" | awk 'NF { s[$1] += $3; n[$1] = $2 } END { for (p in s) if (s[p] > m) { m = s[p]; b = n[p] " (pid " p ")" } print b }')
   local grow; grow=$(echo "$srows" | awk 'NF { if (!($1 in f)) { f[$1] = $4; nm[$1] = $2 } l[$1] = $4 } END { for (p in l) { d = l[p] - f[p]; if (d > m) { m = d; b = nm[p] " (pid " p ")" } } if (m >= 50) printf "%s +%d MB", b, m }')
   local newp; newp=$(echo "$allpids" | sort -u | awk -v n0="${n0:-0}" 'NF { n++ } END { v = n - n0; print (v > 0 ? v : 0) }')
   local started ended n_first n_last
@@ -1318,55 +1486,56 @@ watch_mode() {
       "$VERSION" "$WATCH_SECS" "$peak_agents" "$peak_sess" "$peak_ab" "$peak_ob" "$ov_s" "$ab_s" "$ob_s" "$busy_s" "$sq_s" "$ag_min" "$oth_min" "${first_mem:-0}" "${last_mem:-0}" "$started" "$ended" "$newp" "${peak_load:-0}" "${swap_start:-?}" "${swap_end:-?}"
     return
   fi
-  local line_sparks; line_sparks=$(uawk -v v="$spk" "$AWKLIB"'BEGIN { mx = 0; n = split(v, a, " "); for (i = 1; i <= n; i++) if (a[i] + 0 > mx) mx = a[i] + 0; print spark(v, mx) }')
+  # The answer first: the rest is detail
+  echo
+  if (( ov_s > 0 )); then
+    printf '  %sYes, you collided.%s You built for ~%ss. An agent was building for ~%ss of that.\n\n' "$PILL_Y" "$X" "$ob_s" "$ov_s"
+  elif (( ab_s > 0 && ob_s > 0 )); then
+    printf '  %sNo collision.%s You built for ~%ss and agents for ~%ss, never at the same time.\n\n' "$PILL_G" "$X" "$ob_s" "$ab_s"
+  elif (( ab_s > 0 )); then
+    printf '  %sNo collision.%s Agents built for ~%ss, but you did not build. Try again while you do.\n\n' "$PILL_G" "$X" "$ab_s"
+  elif (( ob_s > 0 )); then
+    printf '  %sNo collision.%s You built for ~%ss, but no agent did. Try again while one is working.\n\n' "$PILL_G" "$X" "$ob_s"
+  else
+    printf '  %sNo collision.%s Nobody built anything. Try again while you and an agent are building.\n\n' "$PILL_G" "$X"
+  fi
+  if (( ab_s + ob_s > 0 )); then watch_lanes "$you_s" "$ag_s"; fi
   if [ -n "$sstat" ]; then
-    section "SESSIONS DURING THE WATCH" "average and peak CPU, memory at the start and the end"
+    section "AGENTS WHILE WATCHING"
     printf '%s' "$sstat" | uawk -F'\t' -v n="$samples" -v iv="$INTERVAL" "$AWKLIB"'
       NF >= 5 { r = $2; if (!(r in first)) { first[r] = $1; order[++no] = r; m0[r] = $5 } last[r] = $1; lab[r] = $3; c[r]++; sum[r] += $4; if ($4 > pk[r]) pk[r] = $4; m1[r] = $5 }
       END {
         if (!no) exit
-        printf "  %s%-12s %8s  %8s  %9s  %9s  %s%s\n", DIM, "SESSION", "AVG CPU", "PEAK CPU", "MEM START", "MEM END", "WHEN", RST
+        printf "  %s%-12s %8s  %8s  %9s  %10s  %s%s\n", DIM, "Agent", "CPU", "Peak", "Memory", "At the end", "", RST
         for (i = 1; i <= no; i++) {
           r = order[i]; w = ""
-          if (first[r] > 1) w = w YEL "started " (first[r] - 1) * iv "s in" RST " "
-          if (last[r] < n) w = w RED "ended " last[r] * iv "s in" RST " "
-          if (w == "") w = DIM "whole time" RST
-          printf "  %s%s%-12s%s %s%7.1f%%%s  %s%7.1f%%%s  %9s  %9s  %s\n", scol(lab[r]), BLD, lab[r], RST, heat(sum[r] / c[r], 50, 100), sum[r] / c[r], RST, heat(pk[r], 50, 100), pk[r], RST, mb(m0[r]), mb(m1[r]), w
+          if (first[r] > 1) w = w "started " (first[r] - 1) * iv "s in" RST " "
+          if (last[r] < n) w = w "ended " last[r] * iv "s in" RST " "
+                    printf "  %s%-12s%s %8s  %8s  %9s  %10s  %s\n", MAG, lab[r], RST, cpu_of(sum[r] / c[r]), cpu_of(pk[r]), mb(m0[r]), mb(m1[r]), w
         }
       }'
   fi
-  section "RESULT" "over ${WATCH_SECS}s"
-  printf '  %s%-16s%s agents and their apps, CPU over time  %s%s%s\n' "$D" "Trend" "$X" "$C" "$line_sparks" "$X"
-  if (( ov_s > 0 )); then
-    printf '  %s%-16s%s %s%s%s an agent build ran for ~%ss and a build of yours for ~%ss; they overlapped for ~%ss\n' "$D" "Collisions" "$X" "$Y" "$DOT" "$X" "$ab_s" "$ob_s" "$ov_s"
-  else
-    printf '  %s%-16s%s %s%s%s no overlap seen (agent builds ~%ss, yours ~%ss)\n' "$D" "Collisions" "$X" "$G" "$OK" "$X" "$ab_s" "$ob_s"
-  fi
+  section "DETAILS"
   if (( sq_s > 0 )); then
-    printf '  %s%-16s%s %s%s%s the Mac was at 80%% CPU or more for ~%ss; agents were a third or more of it for ~%ss\n' "$D" "Squeeze" "$X" "$Y" "$DOT" "$X" "$busy_s" "$sq_s"
+    printf '  %s%-16s%s %s%s%s the '"$MACH"' was at 80%% CPU or more for ~%ss; agents were a third or more of it for ~%ss\n' "$D" "Busy" "$X" "$Y" "$DOT" "$X" "$busy_s" "$sq_s"
   else
-    printf '  %s%-16s%s %s%s%s the Mac was at 80%% CPU or more for ~%ss, with agents never a third of it\n' "$D" "Squeeze" "$X" "$G" "$OK" "$X" "$busy_s"
+    printf '  %s%-16s%s the '"$MACH"' was at 80%% CPU or more for ~%ss\n' "$D" "Busy" "$X" "$busy_s"
   fi
-  printf '  %s%-16s%s agents and what they started: %s CPU-min %s everything else: %s CPU-min\n' "$D" "CPU used" "$X" "$ag_min" "$MID" "$oth_min"
+  printf '  %s%-16s%s agents %s CPU-min %s everything else %s CPU-min\n' "$D" "CPU used" "$X" "$ag_min" "$MID" "$oth_min"
   printf '  %s%-16s%s agent sessions: %s %s %s%s\n' "$D" "Memory" "$X" "$(fmt_size "${first_mem:-0}M")" "$ARW" "$(fmt_size "${last_mem:-0}M")" "${grow:+  $MID biggest growth: $grow}"
   printf '  %s%-16s%s %s at the start, %s at the end %s(%s started, %s ended)%s\n' "$D" "Sessions" "$X" "$n_first" "$n_last" "$D" "$started" "$ended" "$X"
   if [ -n "$pgrow" ]; then printf '  %s%-16s%s %s%s%s %s\n' "$D" "Fastest growth" "$X" "$Y" "$DOT" "$X" "$pgrow"; fi
-  printf '  %s%-16s%s at least %s started by agent sessions %s(very short-lived ones between samples are missed)%s\n' "$D" "New processes" "$X" "$newp" "$D" "$X"
-  if [ -n "$busiest" ]; then printf '  %s%-16s%s %s\n' "$D" "Busiest session" "$X" "$busiest"; fi
-  printf '  %s%-16s%s %s in %s %s load %s %s swap %s %s %s\n' "$D" "Peak" "$X" "$(pl "$peak_agents" "agent process" "agent processes")" "$(pl "$peak_sess" session sessions)" "$MID" "$peak_load" "$MID" "$(fmt_size "${swap_start:-0M}")" "$ARW" "$(fmt_size "${swap_end:-0M}")"
-  if (( ov_s == 0 && sq_s == 0 )); then
-    printf '\n  %sNo collision in this window. That is a real result too: try again while an agent is building.%s\n' "$D" "$X"
-  fi
-  printf '\n%sRough sampling, not a benchmark: it shows how often they collided, not how much it slowed you.%s\n' "$D" "$X"
+  printf '\n  %sThis is how often you collided, not how much it slowed you.%s\n' "$D" "$X"
   if (( SHARE )); then
     section "PASTE-ABLE SUMMARY" "counts only: no paths, user names or commands"
-    share_line " Over ${WATCH_SECS}s agent builds overlapped non-agent builds for ~${ov_s}s and agents were a third or more of a busy Mac for ~${sq_s}s."
+    share_line " Over ${WATCH_SECS}s agent builds overlapped non-agent builds for ~${ov_s}s and agents were a third or more of a busy ${MACH} for ~${sq_s}s."
   fi
-  printf '\n%sWe would like to hear what it found. Yare is an early prototype Mac tool, not released yet: %s%s\n' "$D" "$LINK" "$X"
+  printf '  %sYare, the Mac app we are building so agents take turns (early prototype): %s%s\n' "$D" "$LINK" "$X"
 }
 
 # ---- --why PID: the chain of processes that started one process ----
 why() {
+  if [ "$OS" = win ] && [ -z "$WINB" ]; then WINB=$(win_bundle); fi
   SCAN=$(scan)
   local out; out=$(real_procs | uawk -v t="$WHY_PID" "$AWKLIB"'
     function etsecs(x,   d, y, p, n) { d = 0; if (index(x, "-")) { split(x, y, "-"); d = y[1]; x = y[2] }; n = split(x, p, ":"); if (n == 3) return d*86400 + p[1]*3600 + p[2]*60 + p[3]; if (n == 2) return d*86400 + p[1]*60 + p[2]; return d*86400 + p[1] }
@@ -1390,7 +1559,7 @@ why() {
       list = ""; for (i = 1; i <= d; i++) list = list " " chain[i]
       print "@@CHAIN" list
     }') || { echo "$out"; return 1; }
-  banner "$VERSION $MID who started pid $WHY_PID?"
+  banner "who started pid $WHY_PID?"
   echo
   echo "$out" | grep -v '^@@CHAIN'
   local owner="" p
@@ -1415,11 +1584,10 @@ why() {
 oneline() {
   SAMPLE_GAP=0.4; SCAN=$(scan)
   SESS_N=$(count SESS); AG_MB=$(total TOT "" 5); LOAD=$(load1); FREE=$(mem_free_pct)
-  local pts; pts=$(awk -v v="$(total TOT "" 7)" 'BEGIN { printf "%.0f", v }')
   local mark="$OK"; if (( $(count RUN) > 0 )); then mark="$DOT"; fi
   UN_PTS=$(total TOT "" 7); AG_MB=$(total TOT "" 5)
   if [ -n "$(over_budget)" ]; then mark="$DOT"; fi
-  printf '%s %s %s %s %s %s%% of a core incl. apps %s load %s %s %s%% memory free\n' "$mark" "$(pl "$SESS_N" agent agents)" "$MID" "$(fmt_size "${AG_MB}M")" "$MID" "$pts" "$MID" "${LOAD:-?}" "$MID" "${FREE:-?}"
+  printf '%s %s %s %s %s %s%% CPU %s load %s %s %s%% memory free\n' "$mark" "$(pl "$SESS_N" agent agents)" "$MID" "$(fmt_size "${AG_MB}M")" "$MID" "$(pct "$(total TOT "" 4)")" "$MID" "${LOAD:-?}" "$MID" "${FREE:-?}"
 }
 
 # ---- --check: quiet, exit code 0 nothing to do / 1 worth a look / 2 act on it ----
@@ -1427,6 +1595,7 @@ oneline() {
 notify_mac() {
   (( NOTIFY )) || return 0
   local t="${2//\\/}"; t="${t//\"/}"; t="${t:0:200}"
+  if [ "$OS" != mac ]; then notify-send "yare-doctor: $1" "$t" >/dev/null 2>&1 || true; return 0; fi
   osascript -e "display notification \"$t\" with title \"yare-doctor: $1\"" >/dev/null 2>&1 || true
 }
 check() {
@@ -1444,27 +1613,20 @@ check() {
 
 # ---- --live: the same sessions and CPU tables, refreshed in place ----
 live() {
-  local hist="" mhist="" frame tty=0 key=""
+  local frame tty=0 key="" nl=$'\n' clr=$'\033[K\n'   # in variables: bash 3.2 reads them wrong inside the replacement below
   [ -t 1 ] && tty=1
   if (( tty )); then trap 'printf "\033[?25h\n"; exit 0' INT TERM; printf '\033[?25l\033[2J'; else trap 'exit 0' INT TERM; fi
   while true; do
-    SCAN=$(scan); gather
-    mhist=$(echo "$mhist $AG_MB" | awk '{ n = NF; s = (n > 48) ? n - 47 : 1; o = ""; for (i = s; i <= n; i++) o = o " " $i; print substr(o, 2) }')
-    hist=$(echo "$hist $AG_PCT" | awk '{ n = NF; s = (n > 48) ? n - 47 : 1; o = ""; for (i = s; i <= n; i++) o = o " " $i; print substr(o, 2) }')
+    prepare
     frame=$(
-      banner "$VERSION $MID live $MID every 3 s $MID Ctrl-C to quit $MID read-only"
-      echo
-      dash
-      printf '  %s%-9s%s agent CPU, last %s samples  %s%s%s\n' "$D" "Trend" "$X" "$(echo "$hist" | wc -w | tr -d ' ')" "$C" "$(uawk -v v="$hist" "$AWKLIB"'BEGIN { n = split(v, a, " "); for (i = 1; i <= n; i++) if (a[i] + 0 > mx) mx = a[i] + 0; print spark(v, mx) }')" "$X"
-      printf '  %s%-9s%s agent memory          %s%s%s\n' "$D" "Trend" "$X" "$CP" "$(uawk -v v="$mhist" "$AWKLIB"'BEGIN { n = split(v, a, " "); for (i = 1; i <= n; i++) if (a[i] + 0 > mx) mx = a[i] + 0; print spark(v, mx) }')" "$X"
-      echo "$mhist" | awk -v d="$D" -v y="$Y" -v x="$X" '{ n = NF; if (n >= 10 && $n - $(n - 9) >= 300) printf "  %s%-9s%s %sagent memory grew by %d MB over the last 10 samples%s\n", d, "Growing", x, y, $n - $(n - 9), x }'
-      section "AGENT SESSIONS"
-      sessions_table
-      section "WHO IS USING THE CPU"
-      cpu_table
-      printf '\n%s q quit %s space pause %s r refresh now%s\n' "$D" "$MID" "$MID" "$X"
+      banner "live, every 3 seconds"
+      echo; verdict; echo; dash
+      section "AGENTS"; sessions_table 999 0 1
+      if has_notes; then echo; print_notes; fi
+      section "PROCESSES"; procs_table
+      printf '\n  %sq quit   space pause   r refresh%s\n' "$D" "$X"
     )
-    if (( tty )); then printf '\033[H%s\033[J' "$frame"; else printf '%s\n\n' "$frame"; fi
+    if (( tty )); then printf '\033[H%s\033[J' "${frame//$nl/$clr}"; else printf '%s\n\n' "$frame"; fi
     if (( tty )); then
       key=""; read -rsn1 -t 3 key || true
       case $key in q|Q) printf '\033[?25h\n'; exit 0 ;; " ") read -rsn1 key || true ;; esac
@@ -1484,17 +1646,18 @@ checksum() {
   fi
 }
 
-# ---- --selftest: does every part work on this Mac? ----
+# ---- --selftest: does every part work on this ${MACH}? ----
 selftest() {
   local pass=0 fail=0 t
   chk() {
     if [ "$2" = "$3" ]; then printf '  %s%s%s  %s\n' "$G" "$OK" "$X" "$1"; pass=$((pass + 1))
     else printf '  %s%s%s  %s %s(expected %s, got %s)%s\n' "$R" "$NO" "$X" "$1" "$D" "$3" "${2:-nothing}" "$X"; fail=$((fail + 1)); fi
   }
-  banner "$VERSION $MID self-test $MID read-only"
+  banner "self-test"
   printf '%sbash %s, %s%s\n' "$D" "$BASH_VERSION" "$(macos_info)" "$X"
   section "TOOLS" "everything the script relies on"
-  for t in ps sysctl pmset lsof df sw_vers memory_pressure awk sort sed; do
+  case $OS in mac) set -- ps sysctl pmset lsof df sw_vers memory_pressure awk sort sed ;; linux) set -- ps df awk sort sed grep find readlink ;; *) set -- powershell.exe df awk sort sed ;; esac
+  for t in "$@"; do
     if command -v "$t" >/dev/null 2>&1; then chk "$t is available" ok ok; else chk "$t is available" missing ok; fi
   done
   # 1) the parser on a made-up process list with known answers
@@ -1605,6 +1768,16 @@ EOF
   det opencode      'opencode'
   det opencode      'bunx opencode-ai'
   det cursor-agent  'cursor-agent --print'
+  det antigravity   'agy'
+  det antigravity   '/Users/me/.local/bin/agy --continue'
+  det antigravity   'agy -p fix the failing test'
+  det antigravity   '/Users/me/.gemini/bin/agy --hub --hub-port=56148 --app_data_dir=antigravity --csrf_token=0000'
+  det antigravity   '/Applications/Antigravity.app/Contents/Resources/app/extensions/antigravity/bin/language_server_macos_arm --csrf_token 0000 --app_data_dir antigravity'
+  det -             '/Applications/Windsurf.app/Contents/Resources/app/extensions/windsurf/bin/language_server_macos_arm --csrf_token 0000 --ide_name windsurf'
+  det -             '/Applications/Antigravity.app/Contents/MacOS/Antigravity'
+  det -             'agy update'
+  det -             'agy models'
+  det -             'agy server'
   det goose         'goose session'
   det copilot       'copilot'
   det amp           'amp'
@@ -1672,6 +1845,27 @@ EOF
   bld 1 'cargo test --release'
   bld 1 'go test ./...'
   bld 1 'next build'
+  bld 1 'swift test'
+  bld 1 'swift build -c release'
+  bld 1 'npm test'
+  bld 1 'npm run build:prod'
+  bld 1 'node /opt/homebrew/bin/npm run test'
+  bld 1 'pnpm build'
+  bld 1 'bun test'
+  bld 1 'uv run pytest -q'
+  bld 1 'docker build .'
+  bld 1 'dotnet test'
+  bld 0 'npm run dev'
+  bld 0 'npm run test -- --watch'
+  bld 0 'npm run build-notes'
+  bld 0 'bun run server.ts'
+  bld 0 'swift run App'
+  bld 0 'docker compose up'
+  bld 0 'uv run server.py'
+  # a runner and what it runs are one build; the count reaches the session's own line; two sessions building in one folder are reported
+  got=$( procs() { printf '%s\n' '10 1 S 0.0 9000 01:00:00 00:01.00 claude' '11 10 S 0.0 9000 00:00:20 00:00.10 npm test' '12 11 S 0.0 9000 00:00:20 00:00.10 sh -c jest' '13 12 R 90.0 9000 00:00:20 00:09.00 node /x/node_modules/.bin/jest' '20 1 S 0.0 9000 01:00:00 00:01.00 codex' '21 20 R 90.0 9000 00:00:20 00:09.00 cargo test'; }
+    INSTANT=0; SCAN=$(scan); FOLDERS="10${TAB}/x/shop"$'\n'"20${TAB}/x/shop"; echo "$SCAN" | awk -F'\t' '$1 == "SESS" { print $2 "=" $11 }' | sort | tr '\n' ' '; collisions | tr '\t' ' ' )
+  chk "builds per session, and two in one folder" "$got" "claude#1=1 codex#1=1 shop claude#1 and codex#1"
   bld 0 'vite --host'
   bld 0 'vite dev'
   bld 0 'node /x/node_modules/.bin/webpack serve'
@@ -1797,7 +1991,7 @@ EOF3
   procs() { printf '%s\n' '100 1 S 0.0 9000 02:00:00 00:01.00 claude --resume' '101 100 R 700.0 9000 02:00:00 20:00.00 clang -c big.c'; }
   INSTANT=0; prepare; INSTANT=1
   chk "high load with a busy CPU is called overloaded" "$(printf '%s' "$NOTES" | grep -c 'is overloaded')" 1
-  CORES=$save_cores; FIXTURE=$save_fixture; load1() { sysctl -n vm.loadavg 2>/dev/null | tr -d '{}' | awk '{print $1}'; }
+  CORES=$save_cores; FIXTURE=$save_fixture; if [ "$OS" = mac ]; then load1() { sysctl -n vm.loadavg 2>/dev/null | tr -d '{}' | awk '{print $1}'; }; else load1() { awk '{ print $1 }' /proc/loadavg; }; fi
   # a capture replayed with --from detects the same agents, and its masking leaves no secret behind
   local capf; capf=$(mktemp)
   printf '%s\n' '10 1 S 0.0 1000 02:00:00 00:00.10 /usr/local/bin/node --max-old-space-size=8192 /Users/me/SECRETPROJ/node_modules/@google/gemini-cli/dist/index.js --token=hunter2' \
@@ -1898,8 +2092,10 @@ EOF3
 EOF2
   }
   chk "--prom has the session metric" "$( (COLOR=0; prom_mode) 2>/dev/null | grep -c '^yare_doctor_session_memory_bytes{session="claude#1"')" 1
-  chk "--cleanup suggests the leftover" "$( (cleanup_mode) 2>/dev/null | grep -c 'kill 300')" 1
-  chk "--tree shows the clang under claude#1" "$( (WANT_TREE=1; tree_mode) 2>/dev/null | grep -c 'clang')" 1
+  chk "--cleanup suggests the leftover" "$( (cleanup_mode) 2>/dev/null | grep -c "$KILL 300")" 1
+  chk "--cleanup writes how long the leftover has run as hours and minutes" "$( (cleanup_mode) 2>/dev/null | grep "$KILL 300" | grep -c '1h 0m')" 1
+  chk "the headline counts the lines listed, and a hidden finding is neither" "$(NOTES=""; SESS_N=2; note 1 "long one" "short one" "fix one"; note 2 "long two" "short two"; note 3 "long hidden" "-"; { verdict; print_notes; } | grep -cE '1 thing to fix now, 1 to look at\. |short (one|two)|long|hidden')" 3
+  chk "--tree shows the clang under claude#1" "$( (WANT_TREE=1; tree_mode) 2>/dev/null | grep -cE '(└─|`-) clang')" 1
   local cap; cap=$(mktemp)
   printf '%s\n' '10 1 S 0.5 90000 05:00:00 0:30.00 /Applications/iTerm.app/Contents/MacOS/iTerm2' '100 10 S 1.0 100000 02:00:00 0:10.00 claude --resume' '101 100 S 0.0 9000 01:30:00 0:00.10 node /x/mcp-server.js' > "$cap"
   local one2; one2=$(mktemp); printf '4001 1 S 0.0 9000 02:00:00 00:01.00 /Users/me/.local/bin/claude --resume\n' > "$one2"
@@ -1911,13 +2107,14 @@ EOF2
   chk "--snippet launchd prints a plist" "$(bash "${BASH_SOURCE[0]}" --snippet launchd 2>/dev/null | grep -c '<key>StartInterval</key>')" 1
   chk "--snippet with an unknown kind fails" "$(bash "${BASH_SOURCE[0]}" --snippet nope >/dev/null 2>&1; echo $?)" 2
   local tw; for tw in 80 100 110; do
-    chk "sessions table: header and rows are the same width at $tw columns" "$(COLUMNS=$tw bash "${BASH_SOURCE[0]}" --from "$one2" --sessions --ascii --no-color 2>/dev/null | awk '/^    SESSION/ { h = length($0) } /^  [^ ] claude#1/ { r = length($0) } END { print (h == r && h > 0) ? "same" : "differs " h " " r }')" same
+    chk "sessions table: header and rows are the same width at $tw columns" "$(COLUMNS=$tw bash "${BASH_SOURCE[0]}" --from "$one2" --sessions --ascii --no-color 2>/dev/null | awk '/^  Agent / { h = length($0) } /^  claude#1/ { r = length($0) } END { print (h == r && h > 0) ? "same" : "differs " h " " r }')" same
   done
-  chk "piped, plain yare-doctor prints the report and never opens the tabbed screen" "$(bash "${BASH_SOURCE[0]}" --from "$one2" --tabs 2>&1 | grep -c 'AGENT SESSIONS')$(bash "${BASH_SOURCE[0]}" --from "$one2" --tabs 2>&1 | grep -c $'\033\\[?1049h')" 10
-  chk "the word plain works like --plain" "$(bash "${BASH_SOURCE[0]}" --from "$one2" plain --no-color 2>&1 | grep -c 'AGENT SESSIONS')" 1
+  chk "piped, plain yare-doctor prints the report and never opens the tabbed screen" "$(bash "${BASH_SOURCE[0]}" --from "$one2" --tabs 2>&1 | grep -c '^  Agents$')$(bash "${BASH_SOURCE[0]}" --from "$one2" --tabs 2>&1 | grep -c $'\033\\[?1049h')" 10
+  chk "the word plain works like --plain" "$(bash "${BASH_SOURCE[0]}" --from "$one2" plain --no-color 2>&1 | grep -c '^  Agents$')" 1
   chk "--sessions shows only the sessions table" "$(bash "${BASH_SOURCE[0]}" --from "$one2" --sessions --no-color 2>/dev/null | grep -c 'claude#1')" 1
-  chk "--installed runs and never launches an agent" "$(bash "${BASH_SOURCE[0]}" --from "$one2" --installed --no-color 2>&1 | grep -c 'CODING AGENTS FOUND')" 1
+  chk "--installed runs and never launches an agent" "$(bash "${BASH_SOURCE[0]}" --from "$one2" --installed --no-color 2>&1 | grep -c 'Coding agents on this')" 1
   rm -f "$one2"
+  chk "the report names each agent once in its table and never repeats a process table" "$(bash "${BASH_SOURCE[0]}" --from "$cap" --plain --no-color 2>/dev/null | grep -cE '^  (claude#1 |Process )')" 2
   chk "--from replays a saved process list" "$(bash "${BASH_SOURCE[0]}" --from "$cap" --json 2>/dev/null | grep -o '"agent_sessions":[0-9]*')" '"agent_sessions":1'
   find "$cap" -delete
   chk "--capture trims commands and keeps the process list" "$(bash "${BASH_SOURCE[0]}" --capture | awk 'END { print (NR > 20 ? "ok" : "short") }')" ok
@@ -1957,7 +2154,7 @@ EOF2
   chk "a fresh lock is not reported" "$(git_locks | wc -l | tr -d ' ')" 1
   git_running() { return 0; }
   chk "an old lock is still reported while git runs elsewhere" "$(git_locks | wc -l | tr -d ' ')" 1
-  : > "$ltmp/r/.git/shallow.lock"; touch -t "$(date -v-5M +%Y%m%d%H%M)" "$ltmp/r/.git/shallow.lock"
+  : > "$ltmp/r/.git/shallow.lock"; touch -t "$(if [ "$OS" = mac ]; then date -v-5M +%Y%m%d%H%M; else date -d '5 minutes ago' +%Y%m%d%H%M; fi)" "$ltmp/r/.git/shallow.lock"
   rm "$ltmp/r/.git/index.lock"
   chk "a 5-minute-old lock is not reported while git runs, and is when git is idle" "$(git_locks | wc -l | tr -d ' ')$(git_running() { return 1; }; git_locks | wc -l | tr -d ' ')" 01
   git_running() { pgrep -x git >/dev/null 2>&1; }
@@ -1976,17 +2173,71 @@ EOF2
   FOLDERS=$(printf '100\t/w/app\n200\t/w/elsewhere\n300\t/w/other\n')
   chk "different folders do not collide" "$(collisions)" ""
   procs() { real_procs; }
+  # 1z) names, MCP servers and the history of builds
+  procs() { cat <<'EOF'
+10 1 S 0 1000 01:00:00 00:01.00 /Applications/iTerm.app/Contents/MacOS/iTerm2
+100 10 S 1.0 100000 02:00:00 00:10.00 claude
+101 100 S 0 90000 01:30:00 00:00.10 npm exec @upstash/context7-mcp@latest
+102 101 S 0 90000 01:30:00 00:00.10 node /x/node_modules/@upstash/context7-mcp/dist/index.js
+103 100 S 0 90000 01:30:00 00:00.10 node /x/node_modules/@modelcontextprotocol/server-filesystem/dist/index.js /x
+104 100 R 90 90000 00:30 00:20.00 node /x/node_modules/jest/bin/jest.js --ci
+200 10 S 1.0 100000 02:00:00 00:10.00 codex
+201 200 S 0 90000 01:30:00 00:00.10 uvx context7-mcp
+EOF
+  }
+  got=$(INSTANT=0; WANT_TREE=1; scan)
+  chk "a build run by node is named after its program" "$(echo "$got" | awk -F'\t' '$1 == "BLIST" { print $7 }')" jest
+  chk "MCP servers are named after their package" "$(echo "$got" | awk -F'\t' '$1 == "MCPX" { print $6 }' | sort -u | tr '\n' ,)" "context7-mcp,server-filesystem,"
+  procs() { real_procs; }
+  local logs_tmp hb; logs_tmp=$(mktemp -d); hb=$(( ($(date +%s) - 7200) / 60 * 60 ))
+  hz() { awk -v t="$(( hb + $1 ))" 'BEGIN { z = int(t / 86400) + 719468; r = t % 86400; doe = z % 146097; yoe = int((doe - int(doe / 1460) + int(doe / 36524) - int(doe / 146096)) / 365); doy = doe - (365 * yoe + int(yoe / 4) - int(yoe / 100)); mp = int((5 * doy + 2) / 153); d = doy - int((153 * mp + 2) / 5) + 1; m = mp + (mp < 10 ? 3 : -9)
+    printf "%04d-%02d-%02dT%02d:%02d:%02d.250Z", yoe + int(z / 146097) * 400 + (m <= 2), m, d, int(r / 3600), int(r % 3600 / 60), r % 60 }'; }
+  hrun() { # file start end command
+    printf '{"cwd":"/w/shop","message":{"content":[{"type":"tool_use","id":"t%s","name":"Bash","input":{"command":"%s"}}]},"timestamp":"%s"}\n{"message":{"content":[{"tool_use_id":"t%s","type":"tool_result"}]},"timestamp":"%s"}\n' "$1$2" "$4" "$(hz "$2")" "$1$2" "$(hz "$3")" >> "$logs_tmp/projects/p/$1.jsonl"; }
+  mkdir -p "$logs_tmp/projects/p" "$logs_tmp/sessions"
+  hrun a 0 40 'cd /w && CI=1 npm test 2>&1 | tail'; hrun a 100 130 'git commit -m \\"fix; make test\\"'; hrun a 200 260 'cargo build --release'; hrun a 300 9000 'make'
+  hrun b 10 80 'npm test'; hrun b 400 410 'echo done'
+  printf '{"timestamp":"%s","payload":{"type":"function_call","name":"exec_command","arguments":"{\\"cmd\\":\\"pytest -q\\"}","call_id":"c1"}}\n{"timestamp":"%s","payload":{"type":"function_call_output","call_id":"c1"}}\n' "$(hz 230)" "$(hz 290)" > "$logs_tmp/sessions/r.jsonl"
+  got=$(CLAUDE_CONFIG_DIR=$logs_tmp CODEX_HOME=$logs_tmp history_runs 1 | history_sum 1 | awk -F'\t' '$1 == "SUM" { print $2, $3, $4, $5, $6 }')
+  chk "history: 4 builds in 3 sessions, all collided, 60 s together, 2 at once" "$got" "4 4 3 60 2"
+  # edits: a and b change x.ts 100 s apart (one handover), a and codex change y.ts 90 minutes apart (none), only a changes z.ts
+  chk "week share: the link holds the counts the report shows" "$(SHARE=1; YARE_DOCTOR_SITE=https://x.test; CLAUDE_CONFIG_DIR=$logs_tmp CODEX_HOME=$logs_tmp history_body 1 | grep -o 'x.test/w/[0-9-]*$')" "x.test/w/1-$(echo "$got" | awk '{ printf "%d-%d-%d-%d-%d", $1, $2, $3, ($2 ? $4 / 60 + 0.5 : 0), $5 }')"
+  hedit() { printf '{"cwd":"/w/shop","message":{"content":[{"type":"tool_use","id":"e%s","name":"Edit","input":{"replace_all":false,"file_path":"%s","new_string":"\\"name\\":\\"Edit\\""}}]},"timestamp":"%s"}\n' "$1$2" "$3" "$(hz "$2")" >> "$logs_tmp/projects/p/$1.jsonl"; }
+  hedit a 0 /w/x.ts; hedit b 100 /w/x.ts; hedit b 160 /w/x.ts; hedit a 200 /w/y.ts; hedit a 210 /w/z.ts
+  printf '{"timestamp":"%s","type":"turn_context","payload":{"cwd":"/w"}}\n{"timestamp":"%s","payload":{"type":"custom_tool_call","input":"*** Begin Patch\\n*** Update File: y.ts\\n@@"}}\n' "$(hz 1)" "$(hz 5600)" >> "$logs_tmp/sessions/r.jsonl"
+  chk "edits: who changed which file is read from the logs" "$(CLAUDE_CONFIG_DIR=$logs_tmp CODEX_HOME=$logs_tmp edit_runs 1 | awk -F'\t' '{ printf "%s%s ", $2, $4 }')" "claude/w/x.ts claude/w/x.ts claude/w/x.ts claude/w/y.ts claude/w/z.ts codex/w/y.ts "
+  chk "edits: only a file that went from one agent to another within the hour is shown" "$(HIST_DAYS=1; CLAUDE_CONFIG_DIR=$logs_tmp CODEX_HOME=$logs_tmp edits_mode | awk '/\/w\// { printf "%s %s %s %s;", $1, $2, $3, $4 }')" "/w/x.ts 3 1 2m;"
+  # a saved list can hold a process with the same number as this run of the doctor
+  chk "--from keeps a process that has the doctor's own pid" "$(bash -c 'printf "70001 1 S 0.0 9000 05:00:00 0:01.00 codex\n%s 70001 S 0.0 9000 04:00:00 0:01.00 node /x/a.js\n" "$$" > "$1/own.txt"; exec bash "$2" --from "$1/own.txt" --json' _ "$logs_tmp" "${BASH_SOURCE[0]}" | grep -o '"processes":[0-9]*' | head -1)" '"processes":2'
+  # ping: a turn that ended, one still going, and the words "end_turn" inside a message
+  mkdir -p "$logs_tmp/t/projects/p"; hturn() { printf '{"type":"assistant","cwd":"/w/%s","message":{"content":[{"type":"text","text":"\\"stop_reason\\":\\"end_turn\\""}],"stop_reason":"%s"},"timestamp":"%s"}\n' "$1" "$2" "$(hz "$3")" >> "$logs_tmp/t/projects/p/$1.jsonl"; }
+  hturn one tool_use 1; hturn two tool_use 1; hturn three end_turn 1
+  got=$(CLAUDE_CONFIG_DIR=$logs_tmp/t CODEX_HOME=$logs_tmp/t turn_states 5); hturn one end_turn 2; hturn two tool_use 3
+  chk "ping: only the agent whose turn just ended is announced" "$(turns_ended "$got" "$(CLAUDE_CONFIG_DIR=$logs_tmp/t CODEX_HOME=$logs_tmp/t turn_states 5)" | tr '\t' ' ')" "claude one"
+  # worktrees: merged and clean, with unsaved work, with its own commit, just made, folder gone
+  if command -v git >/dev/null 2>&1; then
+    local wr=$logs_tmp/repo w; hgit() { git -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false -c core.hooksPath=/dev/null -C "$@" >/dev/null 2>&1; }
+    mkdir -p "$wr" "$logs_tmp/w/projects/p"; hgit "$wr" init; hgit "$wr" checkout -b main; hgit "$wr" commit --allow-empty -m a
+    for w in "done" dirty ahead new gone; do hgit "$wr" worktree add -b "$w" "$logs_tmp/wt-$w"; [ "$w" = new ] || touch -t 202001010000 "$logs_tmp/wt-$w/.git"; done
+    echo x > "$logs_tmp/wt-dirty/x"; hgit "$logs_tmp/wt-ahead" commit --allow-empty -m b; find "$logs_tmp/wt-gone" -delete
+    printf '{"cwd":"%s"}\n' "$wr" > "$logs_tmp/w/projects/p/a.jsonl"
+    chk "worktrees: only the merged, clean, older one can go" "$(FOLDERS=""; CLAUDE_CONFIG_DIR=$logs_tmp/w worktree_rows | awk -F'\t' '{ n = split($5, a, "-"); print a[n] "=" $1 }' | sort | tr '\n' ' ')" "ahead=look dirty=look done=go gone=gone new=look "
+    chk "worktrees: one an agent is working in is in use" "$(FOLDERS="1${TAB}$(git -C "$logs_tmp/wt-done" rev-parse --show-toplevel)"; CLAUDE_CONFIG_DIR=$logs_tmp/w worktree_rows | awk -F'\t' '$5 ~ /wt-done$/ { print $1 }')" busy
+  fi
+  find "$logs_tmp" -delete
   # 2) the real Mac
   SCAN=$(scan)
-  section "THIS MAC" "live readings"
+  section "THIS $(echo "$MACH" | tr a-z A-Z)" "live readings"
   chk "process list read (more than 20 processes)" "$([ "$(total TOT "" 6)" -gt 20 ] 2>/dev/null && echo ok || echo no)" ok
   chk "load average readable" "$([ -n "$(load1)" ] && echo ok || echo no)" ok
   chk "swap readable" "$([ -n "$(swap_used)" ] && echo ok || echo no)" ok
   chk "memory pressure readable" "$([ -n "$(mem_free_pct)" ] && echo ok || echo no)" ok
   chk "disk space readable" "$([ -n "$(disk_free_gb)" ] && echo ok || echo no)" ok
   chk "power settings readable" "$([ -n "$(energy_mode)" ] && echo ok || echo no)" ok
+  if [ "$OS" = mac ]; then
   chk "open-port listing works (lsof exits 1 when nothing is listening, which is fine)" "$(lsof -nP -iTCP -sTCP:LISTEN >/dev/null 2>&1; rc=$?; [ "$rc" -le 1 ] && echo 0 || echo "$rc")" 0
   chk "sleep-lock listing works" "$(pmset -g assertions >/dev/null 2>&1; echo $?)" 0
+  fi
   echo
   if (( fail == 0 )); then
     printf '%s%s All %s checks passed.%s\n' "$G$B" "$OK" "$pass" "$X"
@@ -2026,9 +2277,9 @@ vibe() {
   n2=$(printf '%s' "$NOTES" | awk -F'\t' '$1 == 2' | wc -l | tr -d ' ')
   f=$(echo "$SCAN" | awk -F'\t' '$1 == "SESS" && $12 == 1 { print $2; exit }')
   if awk -v l="${LOAD:-0}" -v c="$CORES" 'BEGIN { exit !(l / c >= 1.0) }'; then over=1; fi
-  local calm=("Everything is humming. Go touch grass." "Calm seas. Your agents are behaving." "Nothing to see here, and that is the point." "A tidy Mac. Somebody is doing their dishes.")
-  local none=("No agents running. Your Mac is enjoying the quiet." "Zero agents. Zero problems. Suspicious, but nice." "Silence. Even the fans are taking a break.")
-  local busy=("Your Mac is sweating, but it is not the agents. Look at the top CPU user." "Fans spinning? Do not blame the agents this time." "Overloaded, and the agents are innocent. Rare.")
+  local calm=("Everything is humming. Go touch grass." "Calm seas. Your agents are behaving." "Nothing to see here, and that is the point." "A tidy ${MACH}. Somebody is doing their dishes.")
+  local none=("No agents running. Your ${MACH} is enjoying the quiet." "Zero agents. Zero problems. Suspicious, but nice." "Silence. Even the fans are taking a break.")
+  local busy=("Your ${MACH} is sweating, but it is not the agents. Look at the top CPU user." "Fans spinning? Do not blame the agents this time." "Overloaded, and the agents are innocent. Rare.")
   if (( n1 > 0 )); then echo "Something needs you. Scroll up. Sorry."
   elif [ -n "$f" ]; then echo "$f has been open for ages and is doing nothing. Say goodbye."
   elif (( over )); then pick=$(( RANDOM % ${#busy[@]} )); echo "${busy[$pick]}"
@@ -2043,7 +2294,7 @@ vibe() {
 capture_mode() {
   # Every command line is kept in shape (so --from FILE detects the same sessions) but anything that could be private is masked:
   # words that are not a known agent, subcommand or ordinary system folder become <arg> or _, and flag values are dropped.
-  procs | awk -v home="$HOME" '
+  procs | awk '$1 ~ /^[0-9]+$/' | awk -v home="$HOME" '
   function safeseg(s,   l) {
     sub(/@[^\/@]*$/, "", s); l = tolower(s)
     if (s == "" || s == "~" || s == "." || s == "..") return 1
@@ -2052,12 +2303,12 @@ capture_mode() {
     if (l ~ /^(usr|local|bin|sbin|lib|lib64|libexec|opt|homebrew|cellar|node_modules|applications|library|system|private|var|tmp|share|versions|releases|dist|contents|macos|resources|frameworks|venv|site-packages|node|nodejs|npm|npx|bun|uv|tools|packages|plugins|cache|vendor|current|latest|stable|extensions|helpers|helper|app|build|index|cli|main|bin\.js|index\.js|cli\.js|main\.js|cli\.mjs|index\.mjs|aarch64-apple-darwin|x86_64-apple-darwin|python[0-9.]*|application|support|nvm|asdf|pyenv|volta|fnm|deno|cargo|mise|n|pnpm|yarn)$/) return 1
     if (l ~ /^\.(local|nvm|npm|npm-global|bun|cargo|claude|codex|hermes|opencode|continue|config|cache|volta|asdf|pyenv|fnm|deno|cursor|bin|kilocode|augment|qwen|factory|goose|amp|gemini|aider|kimi|copilot|kiro|cline|crush|plandex|openhands|devin|npm-packages|yarn|pnpm)$/) return 1
     if (l ~ /^@(anthropic-ai|openai|google|github|sourcegraph|qwen-code|augmentcode|charmland|continuedev|kilocode|zed-industries|agentclientprotocol)$/) return 1
-    if (l ~ /^(claude|codex|gemini|opencode|aider|cursor-agent|amp|goose|crush|droid|qwen|kiro|kiro-cli|copilot|hermes|hermes-agent|hermes_cli|auggie|cline|plandex|openhands|kimi|devin|grok|junie|jules|kilo|kilocode|continue)(-code|-cli|-agent|-ai|-chat|-sdk|-acp|-darwin-arm64|-darwin-x64|-darwin-universal)*(\.(js|mjs|cjs|exe|py))?$/) return 1
+    if (l ~ /^(claude|codex|gemini|opencode|aider|cursor-agent|amp|goose|crush|droid|qwen|kiro|kiro-cli|copilot|hermes|hermes-agent|hermes_cli|auggie|cline|plandex|openhands|kimi|devin|grok|junie|jules|agy|antigravity|kilo|kilocode|continue)(-code|-cli|-agent|-ai|-chat|-sdk|-acp|-darwin-arm64|-darwin-x64|-darwin-universal)*(\.(js|mjs|cjs|exe|py))?$/) return 1
     return 0
   }
   function known(w,   l) {
     l = tolower(w)
-    return (l ~ /^(claude|codex|gemini|opencode|aider|cursor-agent|amp|goose|crush|droid|qwen|kiro|kiro-cli|copilot|hermes|auggie|cline|plandex|openhands|kimi|devin|grok|junie|jules|kilo|kilocode|continue|claude-code|codex-cli|gemini-cli|qwen-code|opencode-ai|aider-chat|kimi-cli|cn|login|logout|update|upgrade|doctor|config|completion|install|uninstall|setup-token|migrate-installer|auth|plugin|plugins|mcp|version|help|session|run|web|acp|serve|app-server|daemon|pid-update-loop|exec|x|dlx|tool|resume|chat|tui|listen|stdio|start|build|test|dev|watch|install|add|remove|npm|node|bun|deno|python|python3)$/)
+    return (l ~ /^(claude|codex|gemini|opencode|aider|cursor-agent|amp|goose|crush|droid|qwen|kiro|kiro-cli|copilot|hermes|auggie|cline|plandex|openhands|kimi|devin|grok|junie|jules|agy|antigravity|kilo|kilocode|continue|claude-code|codex-cli|gemini-cli|qwen-code|opencode-ai|aider-chat|kimi-cli|cn|login|logout|update|upgrade|doctor|config|completion|install|uninstall|setup-token|migrate-installer|auth|plugin|plugins|mcp|version|help|session|run|web|acp|serve|app-server|daemon|pid-update-loop|exec|x|dlx|tool|resume|chat|tui|listen|stdio|start|build|test|dev|watch|install|add|remove|npm|node|bun|deno|python|python3)$/)
   }
   function sw(w,   n, p, i, o) {
     if (substr(w, 1, 1) == "-") {
@@ -2092,10 +2343,10 @@ blame() {
   awk -v u="$UN_PTS" -v a="$ALL_CPU" -v m="$AG_MB" -v g="$MEM_GB" 'BEGIN { c = (a > 0) ? 100 * u / a : 0; if (c > 100) c = 100; printf "%d %d", c, (g > 0) ? 100 * m / (g * 1024) : 0 }'
 }
 
-# ---- --slow: why the Mac may feel slow right now, and whether the agents are to blame ----
+# ---- --slow: why the ${MACH} may feel slow right now, and whether the agents are to blame ----
 slow_mode() {
   prepare
-  banner "$VERSION $MID why is it slow? $MID read-only"
+  banner "why is it slow?"
   section "WHAT IS LIKELY SLOWING IT DOWN" "the most serious findings first"
   local causes; causes=$(printf '%s' "$NOTES" | awk -F'\t' '$1 <= 2' | sort -t"$TAB" -k1,1n | head -4)
   if [ -n "$causes" ]; then
@@ -2117,7 +2368,7 @@ slow_mode() {
 
 # ---- --compare BEFORE.json AFTER.json: what changed between two runs ----
 compare_mode() {
-  banner "$VERSION $MID compare $MID read-only"
+  banner "compare"
   jnum() { grep -o "\"$2\":[-0-9.]*" "$1" | head -1 | cut -d: -f2; }
   jtexts() { grep -oE '"text":"([^"\\]|\\.)*"' "$1" | sed 's/^"text":"//; s/"$//' | sort -u; }
   section "WHAT CHANGED" "left is before, right is after; green is better"
@@ -2146,7 +2397,7 @@ compare_mode() {
 # ---- --zoo: every session as the animal it behaves like ----
 zoo_mode() {
   prepare
-  banner "$VERSION $MID the agent zoo $MID read-only"
+  banner "the agent zoo"
   section "YOUR ZOO" "each session is the animal it behaves like right now"
   if (( SESS_N == 0 )); then printf '  %sThe zoo is empty. Open an agent and come back.%s\n' "$D" "$X"; return; fi
   local utf=1; [ "$RUL" = "-" ] && utf=0
@@ -2154,20 +2405,20 @@ zoo_mode() {
     $1 == "MCPS" { mc[$2] = $3; next }
     $1 == "SESS" {
       lab = $2; cpu = $6; mem = $7; age = $19; quiet = $16; sp = $17; procs = $5; idle = $9
-      if ($12 == 1 || (quiet > 7200 && cpu < 1)) { an = "Sloth"; em = "🦥"; ch = "S"; why = "has not moved in " int(quiet / 3600) "h" }
-      else if (cpu >= 50) { an = "Cheetah"; em = "🐆"; ch = "C"; why = sprintf("sprinting at %.0f%% CPU", cpu) }
+      if ($12 == 1 || (quiet > 7200 && cpu < 1)) { an = "Sloth"; em = "🦥"; ch = "S"; why = (quiet >= 3600 ? "has not moved in " int(quiet / 3600) "h" : "fast asleep") }
+      else if (cpu >= 50) { an = "Cheetah"; em = "🐆"; ch = "C"; why = "sprinting at " cpu_of(cpu) " of the CPU" }
       else if (sp >= 20) { an = "Rabbit"; em = "🐇"; ch = "R"; why = sprintf("%d processes started in the last minute", sp) }
       else if (mem >= 1500) { an = "Elephant"; em = "🐘"; ch = "E"; why = "holds " mb(mem) }
       else if (mc[lab] >= 3) { an = "Octopus"; em = "🐙"; ch = "O"; why = mc[lab] " MCP servers on the go" }
       else if (age >= 21600) { an = "Tortoise"; em = "🐢"; ch = "T"; why = "steady, open for " int(age / 3600) "h" }
-      else if (procs <= 3 && mem < 200) { an = "Mouse"; em = "🐭"; ch = "M"; why = "tiny: " procs " processes, " mb(mem) }
+      else if (procs <= 3 && mem < 200) { an = "Mouse"; em = "🐭"; ch = "M"; why = "tiny: " pl(procs, "process", "processes") ", " mb(mem) }
       else { an = "Owl"; em = "🦉"; ch = "W"; why = "calm and watching" }
       printf "  %s %s%s%-12s%s %s%-9s%s %s%s%s\n", (utf ? em : "[" ch "]"), scol(lab), BLD, lab, RST, BLD, an, RST, DIM, why, RST
     }'
-  printf '\n%s%s%s\n' "$D" "$(vibe)" "$X"
+  printf '\n  %s%s%s\n' "$D" "$(vibe)" "$X"
 }
 
-# ---- --vibe: how the Mac feels, in one line ----
+# ---- --vibe: how the ${MACH} feels, in one line ----
 vibe_mode() { prepare; printf '%s%s%s\n' "$B" "$(vibe)" "$X"; }
 
 # ---- --card: a compact summary that fits a screenshot ----
@@ -2180,11 +2431,11 @@ card() {
   if [ "$RUL" = "-" ]; then V="|"; tl="+"; tr="+"; bl="+"; br="+"; fi
   top="$tl$hl$tr"; bot="$bl$hl$br"
   crow() { printf '%s %s%*s %s\n' "$V" "$2" $((w - ${#1})) "" "$V"; }
-  gcol=$X; case $HGRADE in A|B) gcol=$G ;; C) gcol=$Y ;; D) gcol=$CO ;; *) gcol=$R ;; esac
+  gcol=$X; case $HGRADE in A|B) gcol=$G ;; C) gcol=$Y ;; D) gcol=$Y ;; *) gcol=$R ;; esac
   local bar_cpu bar_mem bar_ag
   bar_cpu=$(uawk -v f="$(awk -v a="${ALL_CPU:-0}" -v c="$CORES" 'BEGIN { v = a / c / 100; if (v > 1) v = 1; printf "%.3f", v }')" "$AWKLIB"'BEGIN { printf "%s", gbar(f, 18) }')
   bar_mem=$(uawk -v f="$(awk -v u="$mem_used" 'BEGIN { printf "%.3f", u / 100 }')" "$AWKLIB"'BEGIN { printf "%s", gbar(f, 18) }')
-  bar_ag=$(uawk -v f="$(awk -v u="$UN_PCT" 'BEGIN { printf "%.3f", u / 100 }')" "$AWKLIB"'BEGIN { printf "%s", gbar(f, 18) }')
+  bar_ag=$(uawk -v f="$(awk -v u="$AG_PCT" 'BEGIN { printf "%.3f", u / 100 }')" "$AWKLIB"'BEGIN { printf "%s", gbar(f, 18) }')
   printf '%s%s%s\n' "$D" "$top" "$X"
   local title="yare-doctor" right="health ${HSCORE}/100  ${HGRADE}"
   plain="$title$(printf '%*s' $((w - ${#title} - ${#right})) '')$right"
@@ -2199,12 +2450,12 @@ card() {
   crow "$plain" "${CM}Agents${X}  $bar_ag  ${B}$(pl "$SESS_N" session)${X} $MID $(fmt_size "${AG_MB}M")"
   crow "" ""
   local heavy; heavy=$(echo "$SCAN" | awk -F'\t' '$1 == "SESS" && $7 > m { m = $7; l = $2 } END { if (l != "") printf "%s (%d MB)", l, m }')
-  if [ -n "$heavy" ]; then crow "* heaviest: $heavy" "${Y}*${X} heaviest: ${B}$heavy${X}"; fi
-  crow "* reclaimable: $(fmt_size "${RECLAIM_MB}M")" "${Y}*${X} reclaimable: ${B}$(fmt_size "${RECLAIM_MB}M")${X}"
-  crow "* findings: $(printf '%s' "$NOTES" | awk -F'\t' '$1 <= 2' | wc -l | tr -d ' ') need a look" "${Y}*${X} findings: ${B}$(printf '%s' "$NOTES" | awk -F'\t' '$1 <= 2' | wc -l | tr -d ' ')${X} need a look"
+  if [ -n "$heavy" ]; then crow "heaviest: $heavy" "heaviest: $CM$heavy$X"; fi
+  crow "reclaimable: $(fmt_size "${RECLAIM_MB}M")" "reclaimable: ${B}$(fmt_size "${RECLAIM_MB}M")${X}"
+  local fn; fn=$(printf '%s' "$NOTES" | awk -F'\t' '$1 <= 2' | wc -l | tr -d ' ')
+  crow "findings: $fn $( [ "$fn" = 1 ] && echo needs || echo need) a look" "findings: ${B}$fn${X} $( [ "$fn" = 1 ] && echo needs || echo need) a look"
   crow "" ""
-  local v; v=$(vibe)
-  crow "\"$v\"" "${D}\"$v\"${X}"
+  local v; while IFS= read -r v; do v=${v%"${v##*[! ]}"}; crow "$v" "$D$v$X"; done <<< "$(vibe | fold -s -w "$w")"
   printf '%s%s%s\n' "$D" "$bot" "$X"
   card_share
 }
@@ -2230,9 +2481,23 @@ card_share() {
   fi
   printf '\r\033[K  %s%sYour card:%s \033]8;;%s\033\\%s\033[4m%s%s\033]8;;\033\\\n' "$G" "$B" "$X" "$url" "$C" "$url" "$X"
   case $k in
-    s|S) if printf '%s' "$url" | pbcopy 2>/dev/null; then printf '  %sCopied. Paste it into a post and it shows as a picture of the card.%s\n' "$D" "$X"; fi ;;
-    o|O) open "$url" 2>/dev/null || printf '  Could not open a browser. The link is above.\n' ;;
+    s|S) if printf '%s' "$url" | to_clipboard; then printf '  %sCopied. Paste it into a post and it shows as a picture of the card.%s\n' "$D" "$X"; fi ;;
+    o|O) open_link "$url" 2>/dev/null || printf '  Could not open a browser. The link is above.\n' ;;
   esac
+}
+# The clipboard and the browser, by whatever this system has
+to_clipboard() {
+  if command -v pbcopy >/dev/null 2>&1; then pbcopy 2>/dev/null
+  elif command -v clip.exe >/dev/null 2>&1; then clip.exe 2>/dev/null
+  elif [ -n "${WAYLAND_DISPLAY:-}" ] && command -v wl-copy >/dev/null 2>&1; then wl-copy 2>/dev/null
+  elif [ -n "${DISPLAY:-}" ] && command -v xclip >/dev/null 2>&1; then xclip -selection clipboard 2>/dev/null
+  elif [ -n "${DISPLAY:-}" ] && command -v xsel >/dev/null 2>&1; then xsel -ib 2>/dev/null
+  else cat >/dev/null; return 1; fi
+}
+open_link() {
+  if [ "$OS" = mac ]; then open "$1"
+  elif [ "$OS" = win ] || (( WSL )); then explorer.exe "$1" || true   # explorer reports 1 even when it worked
+  else xdg-open "$1" >/dev/null 2>&1; fi
 }
 # The numbers on the card, as the JSON body the site expects (the same keys as the old long link).
 card_json() {
@@ -2255,7 +2520,7 @@ card_upload() {
 # ---- --awards: fun superlatives for the sessions ----
 awards() {
   prepare
-  banner "$VERSION $MID awards $MID read-only"
+  banner "awards"
   section "HALL OF FAME" "who is doing what, with a straight face"
   if (( SESS_N == 0 )); then printf '  %sNo agents running, so nobody gets a trophy. Everyone gets a participation sticker.%s\n' "$D" "$X"; return; fi
   uawk -F'\t' "$AWKLIB"'
@@ -2264,10 +2529,10 @@ awards() {
     $1 == "MCPS" { mc[$2] = $3; next }
     $1 == "SESS" { n++; l[n] = $2; net[n] = nt[$2] + 0; mcn[n] = mc[$2] + 0; age[n] = $19; procs[n] = $5; cpu[n] = $6; mem[n] = $7; cm[n] = $8; idm[n] = $10; bld[n] = $11; quiet[n] = $16; host[n] = $15; spawn[n] = $17 }
     function best(arr, dir,   i, b) { b = 1; for (i = 2; i <= n; i++) if ((dir > 0 && arr[i] > arr[b]) || (dir < 0 && arr[i] < arr[b])) b = i; return b }
-    function award(title, who, what) { printf "  %s*%s %s%-17s%s %s%s%s%-12s%s %s%s%s\n", YEL, RST, BLD, title, RST, scol(who), BLD, "", who, RST, DIM, what, RST }
+    function award(title, who, what) { printf "  %-17s %s%s%s  %s%s%s\n", title, scol(who), pad(who, 14), RST, DIM, what, RST }
     END {
       i = best(mem, 1);   award("The Heavyweight", l[i], sprintf("holds %s", mb(mem[i])))
-      i = best(cpu, 1);   if (cpu[i] >= 1) award("The Sprinter", l[i], sprintf("%.1f%% CPU right now", cpu[i]))
+      i = best(cpu, 1);   if (cpu[i] >= 1) award("The Sprinter", l[i], sprintf("%s of the CPU right now", cpu_of(cpu[i])))
       i = best(cm, 1);    if (cm[i] >= 1) award("The Workhorse", l[i], sprintf("%d CPU-%s used so far", cm[i], (cm[i] == 1 ? "minute" : "minutes")))
       i = best(age, 1);   award("The Marathoner", l[i], sprintf("open for %s", human2(age[i])))
       i = best(procs, 1); award("The Crowd", l[i], sprintf("%d processes in one session", procs[i]))
@@ -2275,32 +2540,33 @@ awards() {
       i = best(spawn, 1); if (spawn[i] >= 20) award("The Spawner", l[i], sprintf("%d processes started in the last minute", spawn[i]))
       i = best(mcn, 1);   if (mcn[i] >= 2) award("The Toolbelt", l[i], sprintf("%d MCP servers running", mcn[i]))
       i = best(net, 1);   if (net[i] >= 5242880) award("The Chatterbox", l[i], sprintf("%s over the network", mb(net[i] / 1048576)))
-      i = best(bld, 1);   if (bld[i] >= 1) award("The Builder", l[i], sprintf("%d builds or tests running", bld[i]))
+      i = best(bld, 1);   if (bld[i] >= 1) award("The Builder", l[i], sprintf("%s running", pl(bld[i], "build or test", "builds and tests")))
       i = best(quiet, 1); if (quiet[i] > 3600) award("The Sleeper", l[i], sprintf("nothing started for %s", human2(quiet[i])))
       if (n >= 2) { i = best(mem, -1); award("The Minimalist", l[i], sprintf("only %s", mb(mem[i]))) }
     }
     function human2(s,   d, h, m) { d = int(s / 86400); h = int((s % 86400) / 3600); m = int((s % 3600) / 60); if (d > 0) return d "d " h "h"; if (h > 0) return h "h " m "m"; return m "m" }' <(printf '%s\n' "$NETSESS") <(echo "$SCAN")
   local trouble; trouble=$(echo "$SCAN" | awk -F'\t' '$1 == "TOP" && $3 == "-" { k = $6; c[k]++; cpu[k] += $4 } END { for (k in c) printf "%s\t%.0f\t%d\n", k, cpu[k], c[k] }' | sort -t"$TAB" -k2 -nr | head -1)
   if [ -n "$trouble" ]; then
-    printf '  %s*%s %s%-17s%s %s%-12s%s %s%s%% CPU, and it is not even an agent%s\n' "$Y" "$X" "$B" "The Troublemaker" "$X" "$B" "$(echo "$trouble" | cut -f1)" "$X" "$D" "$(echo "$trouble" | cut -f2)" "$X"
+    printf '  %-17s %-14s  %s%s%% of the CPU, and it is not even an agent%s\n' "The Troublemaker" "$(echo "$trouble" | cut -f1)" "$D" "$(pct "$(echo "$trouble" | cut -f2)")" "$X"
   fi
-  printf '\n%s%s%s\n' "$D" "$(vibe)" "$X"
+  printf '\n  %s%s%s\n' "$D" "$(vibe)" "$X"
 }
 
 # ---- --rules: every rule and threshold this tool uses, so nothing is a black box ----
 rules_mode() {
-  banner "$VERSION $MID rules $MID read-only"
+  banner "rules"
   section "WHAT COUNTS AS A CODING AGENT" "by program name, or by the script an interpreter runs"
   cat <<'EOF'
   claude  codex  gemini  opencode  aider  cursor-agent  amp  goose  crush  droid  qwen  kiro-cli
   copilot  hermes  auggie  cline  plandex  openhands  kimi  devin  kilo  continue  grok  junie  jules
+  antigravity (its program is called agy)
 
   - Also found when launched through node, bun, deno, python, ruby, uv, uvx, npx, bunx or pnpm,
     for example `node .../@google/gemini-cli/...` or `python -m aider`. Only the script or module the interpreter
     runs counts; its arguments never do (`node server.js --name claude` is not a Claude session).
   - Desktop apps (the Contents/MacOS binary of Claude.app, Codex.app, Cursor.app ...) are hosts, not agents.
-    An agent inside an app bundle still counts: Contents/Resources/.../codex, and the claude.app that the
-    Claude desktop app runs for its Code tab (.../Claude/claude-code/VERSION/HASH/claude.app).
+    An agent inside an app bundle still counts: Contents/Resources/.../codex, the `agy --hub` that
+    Antigravity runs, and the claude.app that the Claude desktop app runs for its Code tab.
   - Not a session: --version, --help, login, logout, update, upgrade, doctor, config, completion, install,
     mcp, auth, plugin. `goose` counts only for session / run / web / acp; `hermes` only for the Hermes agent.
   - Helper processes of apps (--type=, "helper") are never agents. This script and its own tools are ignored.
@@ -2325,80 +2591,512 @@ EOF
   busy background      25%+ CPU, started by something that has already exited
   CPU measure          two samples of cumulative CPU time about 0.7 s apart (not ps's lifetime average)
   overloaded           load average at or above the number of cores AND half the CPU in use (a high load with a quiet CPU is only noted)
+  collided (week)      builds or tests of two different sessions that overlapped by a second or more; commands over
+                       30 minutes are left out, since they mostly sat waiting for your OK
   health score         100, minus 20 per "act on it" and 7 per "worth a look" (A 90, B 80, C 70, D 55)
 EOF
-  printf '\n%sAll of this is read-only: ps, sysctl, pmset, vm_stat, ioreg, tmutil (status), lsof (listing). No files written; no network (sharing a card is the one exception, and only when you press s).%s\n' "$D" "$X"
+  printf '\n%sAll of this is read-only. On a Mac: ps, sysctl, pmset, vm_stat, ioreg, tmutil (status), lsof (listing). On Linux: ps and /proc. On Windows: one PowerShell query. week, history and disk also read the folders the agents keep in your home folder. No files written; no network (sharing a card is the one exception, and only when you press s).%s\n' "$D" "$X"
 }
 
 # ---- --tree [LABEL]: every process a session started, as a tree ----
 tree_mode() {
   WANT_TREE=1; prepare
-  banner "$VERSION $MID process tree $MID read-only"
+  banner "process tree"
   tree_body
 }
 tree_body() {
   if (( SESS_N == 0 )); then printf '\n  %sNo coding agent found running.%s\n' "$D" "$X"; return; fi
-  echo "$SCAN" | uawk -F'\t' -v want="$TREE_LABEL" -v redact="$REDACT" "$AWKLIB"'
-    $1 == "SESS" { sl[++ns] = $2; sroot[$2] = $3; sage[$2] = $4; sproc[$2] = $5; smem[$2] = $7; shost[$2] = $15 }
-    $1 == "PROC" { pid = $2; ppid[pid] = $3; own[pid] = $4; pcpu[pid] = $5; pmem[pid] = $6; page[pid] = $7; pname[pid] = $8; np++; byparent[$3] = byparent[$3] " " pid }
+  uawk -F'\t' -v want="$TREE_LABEL" -v redact="$REDACT" -v uni="$([ "$DOT" = "●" ] && echo 1 || echo 0)" "$AWKLIB$DOINGLIB"'
+    FNR == 1 { fi++ }
+    fi == 1 { if (NF == 2) { n = split($2, a, "/"); fold[$1] = a[n] } next }
+    fi == 2 { br[$1] = $2; next }
+    $1 == "SESS" { sl[++ns] = $2; sroot[$2] = $3; sage[$2] = $4; sproc[$2] = $5; scpu[$2] = $6; smem[$2] = $7; idn[$2] = $9; idm[$2] = $10; forgot[$2] = $12; stp[$2] = $13; nest[$2] = $14; shost[$2] = $15; quiet[$2] = $16; last[$2] = $18; next }
+    $1 == "MCPS" { mcp[$2] = $3; next }
+    $1 == "PROC" { pid = $2; ppid[pid] = $3; own[pid] = $4; pcpu[pid] = $5; pmem[pid] = $6; page[pid] = $7; pname[pid] = $8; np++; byparent[$3] = byparent[$3] " " pid; next }
+    { doing_read() }
     function sorted(par, out,   a, n, i, j, t) {
       n = split(byparent[par], a, " ")
       for (i = 2; i <= n; i++) { t = a[i]; j = i - 1; while (j > 0 && pmem[a[j]] < pmem[t]) { a[j + 1] = a[j]; j-- } a[j + 1] = t }
       for (i = 1; i <= n; i++) out[i] = a[i]
       return n
     }
-    function show(pid, prefix, last, depth,   kids, n, i, line, c, g, k, j, same, tot) {
-      line = pname[pid]; if (redact + 0) { sub(/ .*/, "", line) }
-      printf "  %s%s%s%s%s%s%-38s%s %s%5.1f%%%s %s%8s%s %s%s%s\n", DIM, prefix, (depth ? (last ? "└─ " : "├─ ") : ""), RST, "", BLD, fit(line, 38), RST, heat(pcpu[pid], 50, 100), pcpu[pid], RST, heat(pmem[pid], 1500, 4000), mb(pmem[pid]), RST, DIM, page[pid], RST
-      n = sorted(pid, kids)
+    function label(pid,   x) { x = pname[pid]; if (redact + 0) sub(/ .*/, "", x); return x }
+    function line(g, name, c, m, a,   k) { k = NW - 2 - ulen(g); if (k < 12) k = 12; print "    " DIM g RST pad(name, k) "  " rp(c, 6) "  " rp(m, 9) "  " DIM rp(a, 8) RST }
+    function leaf(p) { return !(byparent[p] ~ /[0-9]/) }
+    function show(pid, prefix, tail, depth,   kids, n, i, h, j, k, m, item, times, tot, used) {
+      line(prefix (depth ? (tail ? END_ : TEE) : ""), label(pid), cpu_of(pcpu[pid]), mb(pmem[pid]), page[pid])
+      n = sorted(pid, kids); m = 0
+      # three or more identical leaf siblings collapse into one line
       for (i = 1; i <= n; i++) {
-        k = kids[i]
-        # three or more identical leaf siblings collapse into one line
-        if (!(k in done) && !(byparent[k] ~ /[0-9]/)) {
-          same = 0; tot = 0
-          for (j = 1; j <= n; j++) if (pname[kids[j]] == pname[k] && !(byparent[kids[j]] ~ /[0-9]/)) { same++; tot += pmem[kids[j]] }
-          if (same >= 3) {
-            for (j = 1; j <= n; j++) if (pname[kids[j]] == pname[k] && !(byparent[kids[j]] ~ /[0-9]/)) done[kids[j]] = 1
-            printf "  %s%s%s%s %s%-38s%s %s%6s%s %s%8s%s\n", DIM, prefix (depth ? (last ? "   " : "│  ") : ""), "├─ ", RST, BLD, fit(sprintf("%s  x%d", pname[k], same), 38), RST, "", "", RST, DIM, mb(tot), RST
-            continue
-          }
-        }
-        if (k in done) continue
-        show(k, prefix (depth ? (last ? "   " : "│  ") : ""), (i == n), depth + 1)
+        k = kids[i]; if (k in used) continue
+        item[++m] = k; times[m] = 1; tot[m] = pmem[k]
+        if (!leaf(k)) continue
+        j = 0; for (h = i + 1; h <= n; h++) if (pname[kids[h]] == pname[k] && leaf(kids[h])) j++
+        if (j < 2) continue
+        for (h = i + 1; h <= n; h++) if (pname[kids[h]] == pname[k] && leaf(kids[h])) { used[kids[h]] = 1; times[m]++; tot[m] += pmem[kids[h]] }
+      }
+      for (i = 1; i <= m; i++) {
+        j = prefix (depth ? (tail ? "   " : BAR) : "")
+        if (times[i] > 1) line(j (i == m ? END_ : TEE), label(item[i]) "  x" times[i], "", mb(tot[i]), "")
+        else show(item[i], j, i == m, depth + 1)
       }
     }
     END {
+      TEE = uni ? "├─ " : "|- "; END_ = uni ? "└─ " : "`- "; BAR = uni ? "│  " : "|  "
+      NW = W - 31; if (NW > 58) NW = 58
+      print "  " DIM pad("Agent", 14) "  " pad("Doing", NW - 16) "  " rp("CPU", 6) "  " rp("Memory", 9) "  " rp("Open", 8) RST
       for (s = 1; s <= ns; s++) {
         l = sl[s]; if (want != "" && l != want) continue
-        printf "\n%s%s%s%s%s  %s%s %s %s %s %s %s%s\n", scol(l), BLD, l, RST, "", DIM, shost[l], MID, sproc[l], (sproc[l] == 1 ? "process" : "processes"), MID, mb(smem[l]), RST
-        # the session root is the process whose parent is not part of the session
-        for (pid in own) if (own[pid] == l && !(ppid[pid] in own && own[ppid[pid]] == l)) show(pid, "", 1, 0)
+        if (printed++) print ""
+        d = doing(l, forgot[l], quiet[l], last[l], 0)
+        print "  " MAG BLD pad(l, 14) RST "  " DC pad(d, NW - 16) RST "  " BLD rp(cpu_of(scpu[l]), 6) "  " rp(mb(smem[l]), 9) "  " rp(sage[l], 8) RST
+        x = details(l, (sroot[l] in fold) ? fold[sroot[l]] : "", (sroot[l] in br) ? br[sroot[l]] : "", mcp[l], nest[l], stp[l], idn[l], idm[l], shost[l])
+        if (x != "") print "    " DIM fit(x, W - 6) RST
+        # the session root is the process whose parent is not part of the session; an agent with nothing under it needs no tree
+        if (sproc[l] > 1) for (pid in own) if (own[pid] == l && !(ppid[pid] in own && own[ppid[pid]] == l)) show(pid, "", 1, 0)
       }
-      if (want != "" && !(want in sroot)) printf "\n  %sNo session called %s. Labels: ", DIM, want; if (want != "" && !(want in sroot)) { for (s = 1; s <= ns; s++) printf "%s ", sl[s]; printf "%s\n", RST }
+      if (want == "" && yn != "") print "\n  " YEL BLD pad("You", 14) RST "  " pad("building: " yn " " yt, NW - 16) "  " rp(cpu_of(yc), 6)
+      if (want != "" && !(want in sroot)) { printf "\n  %sNo session called %s. Labels: ", DIM, want; for (s = 1; s <= ns; s++) printf "%s ", sl[s]; printf "%s\n", RST }
+    }' <(printf '%s\n' "$FOLDERS") <(printf '%s\n' "$BRANCHES") <(echo "$SCAN")
+}
+
+# ---- week, history [DAYS]: did agents' builds run at the same time? Read from the logs the agents already keep ----
+# Claude Code and Codex write every command they run, with its time, to files in your home folder. This reads only the start and
+# end time of each command and which program it ran, keeps the builds and tests, and lines the sessions up next to each other.
+# One row per build: start, end, agent, session number, "npm test", folder (or "bg" as the end for one started in the background).
+history_runs() { # $1 = days
+  local dirs=() d
+  for d in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects" "${CODEX_HOME:-$HOME/.codex}/sessions" "${CODEX_HOME:-$HOME/.codex}/archived_sessions"; do [ -d "$d" ] && dirs+=("$d"); done
+  (( ${#dirs[@]} )) || return 0
+  find "${dirs[@]}" -name '*.jsonl' -type f -mtime "-$1" -print0 2>/dev/null \
+    | LC_ALL=C xargs -0 grep -HF -e '"name":"Bash"' -e '"tool_use_id":"' -e '"type":"function_call' /dev/null 2>/dev/null \
+    | LC_ALL=C awk -v since="$(( $(date +%s) - $1 * 86400 ))" "$BUILDLIB"'
+    function epoch(s,   y, m, d, e, yoe, doy) { # 2026-12-22T03:07:34.123Z as seconds
+      y = substr(s, 1, 4) + 0; m = substr(s, 6, 2) + 0; d = substr(s, 9, 2) + 0
+      if (m <= 2) y--; e = int(y / 400); yoe = y - e * 400; doy = int((153 * (m + (m > 2 ? -3 : 9)) + 2) / 5) + d - 1
+      return sprintf("%.3f", (e * 146097 + yoe * 365 + int(yoe / 4) - int(yoe / 100) + doy - 719468) * 86400 + substr(s, 12, 2) * 3600 + substr(s, 15, 2) * 60 + substr(s, 18, 6))   # as text: awk would shorten a number this long
+    }
+    function stamp(s,   i) { i = index(s, "\"timestamp\":\"2"); return i ? epoch(substr(s, i + 13, 24)) : "" }
+    # the text of a JSON string that starts at the beginning of s (after its opening quote)
+    function str(s) { s = substr(s, 1, 20000); match(s, /^([^"\\]|\\.)*/); return substr(s, 1, RLENGTH) }
+    function plain(s) { gsub(/\\\\/, "\001", s); gsub(/\\n/, "\n", s); gsub(/\\t/, " ", s); gsub(/\\"/, "\"", s); gsub(/\001/, "\\\\", s); return s }
+    function value(s, key,   i, r, o) { # a string, or a list of strings joined by spaces
+      i = index(s, "\"" key "\":"); if (!i) return ""
+      r = substr(s, i + length(key) + 3); sub(/^ +/, "", r)
+      if (substr(r, 1, 1) == "\"") return plain(str(substr(r, 2)))
+      if (substr(r, 1, 1) != "[") return ""
+      r = substr(r, 2); o = ""
+      while (r ~ /^[ ,]*"/) { sub(/^[ ,]*"/, "", r); i = str(r); r = substr(r, length(i) + 2); o = o (o == "" ? "" : " ") plain(i) }
+      return o
+    }
+    # the first build or test in a command line, as a short name: "cd app && CI=1 npm test | tail" is "npm test"
+    function build(c,   n, L, i, out, stop, seg, k, w, t, m) {
+      n = split(c, L, "\n"); out = ""; stop = ""
+      for (i = 1; i <= n; i++) { # what a here-document contains is text, not commands
+        if (stop != "") { t = L[i]; gsub(/^[ \t]+/, "", t); if (t == stop) stop = ""; continue }
+        if (L[i] ~ /^[ \t]*#/) continue
+        out = out ";" L[i]
+        if (match(L[i], /<<-?[ ]*["\047\\]?[A-Za-z_][A-Za-z0-9_]*/)) { stop = substr(L[i], RSTART, RLENGTH); gsub(/[^A-Za-z0-9_]/, "", stop) }
+      }
+      sub(/^;(\/[a-z\/]*)?(ba|z)?sh -l?c +/, ";", out)
+      gsub(/\\\\?;/, " ", out); gsub(/\047[^\047]*\047/, "Q", out); gsub(/"[^"]*"/, "Q", out); gsub(/[0-9]*>+&?[0-9]*/, " ", out)
+      gsub(/&&|\|\||[|&()`{}]|\$\(/, ";", out); m = split(out, seg, ";")
+      for (i = 1; i <= m; i++) {
+        t = seg[i]; gsub(/^[ \t]+|[ \t]+$/, "", t)
+        for (k = 0; k < 8; k++) if (!sub(/^([A-Za-z_][A-Za-z0-9_]*=[^ ]*|time|sudo|nice|nohup|command|exec|env|then|do|else|if|!|timeout( -[^ ]+)* [0-9.]+[smh]?|stdbuf( -[^ ]+)*|caffeinate( -[^ ]+)*|npx( -y)?|bunx|pnpx|(pnpm|yarn) (exec|dlx))[ \t]+/, "", t)) break
+        if (t == "" || t ~ / (--version|-v|--help|-h|help)$/) continue
+        if (isbuild(tolower(t))) { split(t, w, /[ \t]+/); return name(w, t) }
+      }
+      return ""
+    }
+    function name(w, t,   r, i) {
+      r = stripext(base(w[1]))
+      if (r ~ /^(python|python3|node|ruby|uv|poetry|pipenv|xcrun)$/ || r ~ /^python3\.[0-9]+$/) return progname(tolower(t)) == r ? stripext(base(w[3])) : progname(tolower(t))
+      for (i = 2; i in w; i++) if (w[i] ~ /^[a-z][a-z0-9:_-]*$/) { r = r " " w[i]; if (w[i] !~ /^(run|run-script|task|compose|buildx)$/) break } else if (w[i] !~ /^-/) break
+      return substr(r, 1, 30)
+    }
+    function agent(f) { return (f ~ /\/(archived_)?sessions\//) ? "codex" : "claude" }
+    {
+      i = index($0, ":{"); if (!i) next
+      f = substr($0, 1, i - 1); s = substr($0, i + 1)
+      # a subagent belongs to the session that started it, unlike a second session
+      g = f; if (match(g, /\/subagents\/[^\/]*$/)) g = substr(g, 1, RSTART - 1); sub(/\.jsonl$/, "", g)
+      t = stamp(s); if (t == "" || t + 0 < since + 0) next
+      if (index(s, "\"name\":\"Bash\"")) {
+        dir = value(s, "cwd"); r = s
+        while ((i = index(r, "\"type\":\"tool_use\",\"id\":\"")) > 0) {
+          r = substr(r, i + 24); id = str(r); if (r !~ /^[^"]*","name":"Bash"/) continue
+          e = index(r, "\"type\":\"tool_use\""); one = e ? substr(r, 1, e - 1) : r
+          b = build(value(one, "command")); if (b == "") continue
+          if (one ~ /"run_in_background":true/) { print t "\tbg\tclaude\t" g "\t" b "\t" dir; continue }
+          st[id] = t; nm[id] = b; dr[id] = dir
+        }
+      }
+      r = s
+      while ((i = index(r, "\"tool_use_id\":\"")) > 0) { r = substr(r, i + 15); id = str(r); if (id in st) { print st[id] "\t" t "\tclaude\t" g "\t" nm[id] "\t" dr[id]; delete st[id] } }
+      if (index(s, "\"type\":\"function_call\"")) {
+        id = value(s, "call_id"); a = value(s, "arguments"); c = value(a, "cmd"); if (c == "") c = value(a, "command")
+        b = build(c); if (b != "") { st[id] = t; nm[id] = b; dr[id] = value(a, "workdir"); if (dr[id] == "") dr[id] = g }
+      } else if (index(s, "\"type\":\"function_call_output\"")) {
+        id = value(s, "call_id"); if (id in st) { print st[id] "\t" t "\t" agent(f) "\t" g "\t" nm[id] "\t" dr[id]; delete st[id] }
+      }
+    }' | sort -u | sort -n
+}
+# The rows above, added up:  SUM builds collided sessions secondsTogether mostAtOnce when what background | CELL day hour builds collided
+#   | TOP name count seconds typical collided | CMP name folder typicalAlone countAlone typicalTogether countTogether
+history_sum() { # $1 = days
+  awk -F'\t' -v now="$(date +%s)" -v tz="$(date +%z)" -v days="$1" '
+    function sortn(a, n,   g, i, j, t) { for (g = int(n / 2); g > 0; g = int(g / 2)) for (i = g + 1; i <= n; i++) { t = a[i]; for (j = i; j > g && a[j - g] > t; j -= g) a[j] = a[j - g]; a[j] = t } }
+    function median(list,   a, n) { n = split(list, a, " "); if (!n) return 0; for (i0 = 1; i0 <= n; i0++) a[i0] += 0; sortn(a, n); return (n % 2) ? a[(n + 1) / 2] : (a[n / 2] + a[n / 2 + 1]) / 2 }
+    BEGIN { off = (substr(tz, 2, 2) * 3600 + substr(tz, 4, 2) * 60) * (substr(tz, 1, 1) == "-" ? -1 : 1); today = int((now + off) / 86400) }
+    $2 == "bg" { bg++; next }
+    # over half an hour is nearly always a command that sat waiting for your OK
+    $2 - $1 > 1800 || $2 < $1 { next }
+    { n++; s[n] = $1 + 0; e[n] = $2 + 0; se[n] = $4; nm[n] = $5; dir[n] = $6; if (!($4 in seen)) { seen[$4] = 1; ns++ } }
+    END {
+      for (i = 1; i <= n; i++) {
+        # what was still running when this one started (kept as a short list)
+        m = 0; for (k = 1; k <= na; k++) if (e[act[k]] > s[i]) act[++m] = act[k]; na = m
+        for (k in who) delete who[k]; c = 1; who[se[i]] = 1; what = nm[i]
+        for (k = 1; k <= na; k++) { j = act[k]; if (se[j] == se[i]) continue
+          if ((e[i] < e[j] ? e[i] : e[j]) - s[i] >= 1) { hit[i] = hit[j] = 1; if (!(se[j] in who)) { who[se[j]] = 1; c++; what = what ", " nm[j] } } }
+        act[++na] = i; if (c > most) { most = c; when = s[i]; mwhat = what }
+      }
+      # seconds with builds of two or more sessions running: walk the starts and ends in order
+      for (i = 1; i <= n; i++) { ev[2 * i - 1] = sprintf("%013.2f 1 %d", s[i], i); ev[2 * i] = sprintf("%013.2f 0 %d", e[i], i) }
+      sortn(ev, 2 * n); live = 0
+      for (i = 1; i <= 2 * n; i++) { split(ev[i], x, " "); if (live >= 2) tog += x[1] - last; last = x[1] + 0; j = x[3] + 0
+        if (x[2] == 1) { if (!open[se[j]]++) live++ } else if (!--open[se[j]]) live-- }
+      for (i = 1; i <= n; i++) {
+        coll += hit[i]; h = int((s[i] + off) / 3600); d = today - int(h / 24); if (d < days) { cn[d, h % 24]++; cc[d, h % 24] += hit[i]; cell[d, h % 24] = d "\t" h % 24 }
+        l = nm[i]; tn[l]++; ts[l] += e[i] - s[i]; tc[l] += hit[i]; td[l] = td[l] " " sprintf("%.2f", e[i] - s[i])
+        if (e[i] - s[i] >= 2) { k = l "\t" dir[i]; ks[k] = 1; if (hit[i]) { dt[k] = dt[k] " " sprintf("%.2f", e[i] - s[i]); nt[k]++ } else { da[k] = da[k] " " sprintf("%.2f", e[i] - s[i]); nl[k]++ } }
+      }
+      printf "SUM\t%d\t%d\t%d\t%d\t%d\t%s\t%s\t%d\n", n, coll, ns, tog, most, (when ? when + off : 0), mwhat, bg
+      for (k in cell) printf "CELL\t%s\t%d\t%d\n", cell[k], cn[k], cc[k]
+      for (l in tn) printf "TOP\t%s\t%d\t%d\t%.1f\t%d\n", l, tn[l], ts[l], median(td[l]), tc[l]
+      for (k in ks) if (nt[k] >= 5 && nl[k] >= 5) printf "CMP\t%s\t%.1f\t%d\t%.1f\t%d\n", k, median(da[k]), nl[k], median(dt[k]), nt[k]
+    }' | sort -t"$TAB" -k1,1 -k3,3nr
+}
+history_mode() {
+  if (( ! JSON )); then banner "$(pl "$HIST_DAYS" "last day" "last $HIST_DAYS days" | sed 's/^[0-9]* //')"; history_body "$HIST_DAYS"; return 0; fi
+  local h; h=$(history_runs "$HIST_DAYS" | history_sum "$HIST_DAYS")
+  echo "$h" | awk -F'\t' -v d="$HIST_DAYS" -v v="$VERSION" '
+    function q(s) { gsub(/\\/, "\\\\", s); gsub(/"/, "\\\"", s); return "\"" s "\"" }
+    $1 == "SUM" { printf "{\"version\":%s,\"days\":%d,\"builds\":%d,\"collided\":%d,\"sessions\":%d,\"seconds_together\":%d,\"most_at_once\":%d,\"started_in_background\":%d", q(v), d, $2, $3, $4, $5, $6, $9 }
+    $1 == "TOP" { t = t (t == "" ? "" : ",") sprintf("{\"command\":%s,\"count\":%d,\"seconds\":%d,\"typical_seconds\":%s,\"collided\":%d}", q($2), $3, $4, $5, $6) }
+    END { printf ",\"commands\":[%s]}\n", t }'
+}
+# the look back at $1 days, without the title: used by `week` and by the Week tab
+history_body() {
+  local h; h=$(history_runs "$1" | history_sum "$1")
+  echo "$h" | uawk -F'\t' -v days="$1" -v now="$(date +%s)" -v tz="$(date +%z)" -v share="$SHARE" -v link="$LINK" -v site="${YARE_DOCTOR_SITE:-https://meetyare.dev}" -v redact="$REDACT" "$AWKLIB"'
+    function dur(v) { if (v < 59.5) return (v < 9.95 ? sprintf("%.1f", v) : sprintf("%d", v + 0.5)) "s"; if (v < 599.5) { v = int(v + 0.5); return int(v / 60) "m " sprintf("%02d", v % 60) "s" } if (v < 3570) return int(v / 60 + 0.5) " min"; return sprintf("%.1f h", v / 3600) }
+    function dayname(z,   e, doe, yoe, doy, mp, d, m) { # days since 1970 as "Tue 22 Dec"
+      split("Thu Fri Sat Sun Mon Tue Wed", DN, " "); split("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec", MN, " ")
+      e = z % 7; z += 719468; doe = z - int(z / 146097) * 146097; yoe = int((doe - int(doe / 1460) + int(doe / 36524) - int(doe / 146096)) / 365)
+      doy = doe - (365 * yoe + int(yoe / 4) - int(yoe / 100)); mp = int((5 * doy + 2) / 153); d = doy - int((153 * mp + 2) / 5) + 1; m = mp + (mp < 10 ? 3 : -9)
+      return DN[e + 1] " " d " " MN[m]
+    }
+    function head(t, sub_) { printf "\n  %s%s%s  %s%s%s\n", BLD, t, RST, DIM, sub_, RST }
+    $1 == "SUM" { n = $2; coll = $3; ns = $4; tog = $5; most = $6; when = $7; what = $8; bg = $9 }
+    $1 == "CELL" { cn[$2, $3] = $4; cc[$2, $3] = $5 }
+    $1 == "TOP" { if (++nt <= 6) top[nt] = $0 }
+    $1 == "CMP" { d = $6 / ($4 > 0 ? $4 : 1); if (d > best) { best = d; cmp = $0 } }
+    END {
+      off = (substr(tz, 2, 2) * 3600 + substr(tz, 4, 2) * 60) * (substr(tz, 1, 1) == "-" ? -1 : 1); today = int((now + off) / 86400)
+      span = (days == 1) ? "day" : days " days"
+      if (!n) {
+        printf "\n  No builds or tests by Claude Code or Codex in the last %s.\n  %sIt looks in the logs those two keep in your home folder.\n  For any other agent, use: yare-doctor watch%s\n", span, DIM, RST; exit
+      }
+      if (coll) {
+        printf "\n  %sYes, they got in each other%ss way.%s %d of %d builds and tests overlapped.\n", YEL BLD, sprintf("%c", 39), RST, coll, n
+        d = int(when / 86400); m = int((when % 86400) / 60)
+        printf "  %s%s with two or more at once. The worst: %d at once, %s at %02d:%02d.%s\n", DIM, dur(tog), most, dayname(d), int(m / 60), m % 60, RST
+      } else printf "\n  %sNo, they kept out of each other%ss way.%s None of the %d builds and tests overlapped.\n", BLD, sprintf("%c", 39), RST, n
+      k = (W >= 13 + 48) ? 2 : 1; rows = (days < 14) ? days : 14
+      printf "\n  %s%-11s", DIM, ""; for (i = 0; i < 24; i += 6) printf "%-*s", 6 * k, sprintf("%02d:00", i); printf "%s\n", RST
+      for (d = rows - 1; d >= 0; d--) {
+        printf "  %s%-10s%s ", DIM, dayname(today - d), RST
+        for (i = 0; i < 24; i++) { c = cc[d, i] ? YEL (ON ? FULL : "X") : cn[d, i] ? MAG (ON ? FULL : "o") : emp() EMPTY; printf "%s%s%s", c, (k == 2 ? " " : ""), RST }
+        printf "\n"
+      }
+      printf "  %-10s %s%s%s %sone agent building%s   %s%s%s %stwo or more at once%s\n", "", MAG, (ON ? FULL : "o"), RST, DIM, RST, YEL, (ON ? FULL : "X"), RST, DIM, RST
+      head("What they ran most", ns (ns == 1 ? " session" : " sessions") (bg ? "; " bg " more ran in the background, not counted" : ""))
+      printf "  %s%-26s %6s %9s %9s  %s%s\n", DIM, "Command", "Runs", "Typical", "Total", "Overlapped", RST
+      for (i = 1; i <= (nt < 6 ? nt : 6); i++) { split(top[i], a, "\t"); printf "  %s%s%s %6d %9s %9s  %s%s%s\n", "", pad(a[2], 26), "", a[3], dur(a[5]), dur(a[4]), (a[6] ? YEL : DIM), (a[6] ? a[6] : "-"), RST }
+      if (best >= 1.1) {
+        split(cmp, a, "\t"); f = a[3]; sub(/.*\//, "", f)
+        head("Did it cost time?", "the same command in the same folder")
+        printf "  %s%s%s%s took about %s%s%s on its own (%d runs),\n  and %s%s%s next to another build (%d runs).\n", BLD, fit(a[2], 26), RST, (redact + 0 || a[3] ~ /\.codex\// ? "" : " in " fit(f, 16)), BLD, dur(a[4]), RST, a[5], YEL BLD, dur(a[6]), RST, a[7]
+        printf "  %sA hint, not proof: the code changed between runs too.%s\n", DIM, RST
+      }
+      printf "\n  %sFrom the logs of Claude Code and Codex. For your builds: yare-doctor watch%s\n", DIM, RST
+      if (share + 0) { head("Paste-able summary", "counts only"); printf "%s\n%s\n", wrap("In the last " span " my coding agents ran " n " builds and tests. " coll " of them ran at the same time as another agent" sprintf("%c", 39) "s build, up to " most " at once. Checked with yare-doctor week:", W - 4, ""), sprintf("%s/w/%d-%d-%d-%d-%d-%d", site, days, n, coll, ns, coll ? tog / 60 + 0.5 : 0, most); printf "\n  %sPosted, the link shows as a picture. It holds these counts and nothing else;\n  nothing was uploaded.%s\n", DIM, RST }
+      else printf "  %sTo post it: yare-doctor week share%s\n", DIM, RST
+      printf "\n  %sYare, an early prototype Mac app so agents take turns:\n  %s%s\n", DIM, link, RST
+    }'
+}
+
+# ---- today: one lane per agent session, from the first build of the last DAYS days (default: since midnight) until now ----
+clock_lib='function hm(v) { v = int((v % 86400) / 60); return sprintf("%02d:%02d", int(v / 60), v % 60) }
+  function tzoff(tz) { return (substr(tz, 2, 2) * 3600 + substr(tz, 4, 2) * 60) * (substr(tz, 1, 1) == "-" ? -1 : 1) }
+  function dur(v) { return v < 59.5 ? int(v + 0.5) "s" : v < 3570 ? int(v / 60 + 0.5) "m" : sprintf("%.1fh", v / 3600) }'
+today_mode() {
+  banner "today"
+  history_runs 1 | uawk -F'\t' -v now="$(date +%s)" -v tz="$(date +%z)" -v redact="$REDACT" "$AWKLIB$clock_lib"'
+    BEGIN { one = ON ? FULL : "o"; two = ON ? FULL : "X"; off = tzoff(tz); mid = int((now + off) / 86400) * 86400 - off }
+    $2 == "bg" || $2 - $1 > 1800 || $2 < $1 || $2 < mid { next }
+    { n++; s[n] = ($1 < mid ? mid : $1 + 0); e[n] = $2 + 0; g = $4
+      if (!(g in id)) { id[g] = ++m; f = $6; if (f ~ /\.codex\//) f = ""; if (sub(/\/\.claude\/worktrees\//, "@", f)) {}; sub(/.*\//, "", f); sub(/@.*/, "", f); c[$3]++; nm[m] = $3 " " c[$3]; dirn[m] = (redact + 0 ? "" : f) }
+      l[n] = id[g]; tot[l[n]] += e[n] - s[n]; runs[l[n]]++ }
+    END {
+      if (!n) { printf "\n  No builds or tests by Claude Code or Codex since midnight.\n  %sFor the last 7 days: yare-doctor week%s\n", DIM, RST; exit }
+      a = s[1]; for (i = 2; i <= n; i++) if (s[i] < a) a = s[i]
+      a = int(a / 900) * 900; w = W - 46; step = (now - a) / w; if (step < 60) { step = 60; w = int((now - a) / step) + 1 }
+      for (i = 1; i <= n; i++) for (k = int((s[i] - a) / step); k <= int((e[i] - a) / step) && k < w; k++) if (!((l[i], k) in on)) { on[l[i], k] = 1; cnt[k]++ }
+      for (i = 1; i <= n; i++) for (j = i + 1; j <= n; j++) if (l[i] != l[j]) { x = (e[i] < e[j] ? e[i] : e[j]) - (s[i] > s[j] ? s[i] : s[j]); if (x >= 1) { hit[i] = hit[j] = 1 } }
+      for (i = 1; i <= n; i++) if (hit[i]) { h++; for (k = int((s[i] - a) / step); k <= int((e[i] - a) / step) && k < w; k++) if (cnt[k] > 1) both[l[i], k] = 1 }
+      if (h) printf "\n  %s%d of %d builds and tests ran next to another agent%ss.%s\n", YEL BLD, h, n, sprintf("%c", 39), RST
+      else printf "\n  %sNo two agents built at the same time.%s %s so far.\n", BLD, RST, pl(n, "build or test", "builds and tests")
+      left_ = hm(a + off); right_ = "now"; printf "\n  %s%s  %s%*s%s\n", DIM, pad("", 28), left_, w - length(left_), (w > 12 ? right_ : ""), RST
+      for (i = 1; i <= m && i <= 16; i++) {
+        o = ""; for (k = 0; k < w; k++) o = o (((i, k) in both) ? YEL two RST : ((i, k) in on) ? MAG one RST : emp() EMPTY RST)
+        printf "  %s%s%s %s  %s  %s\n", MAG, pad(nm[i], 10), RST, pad(dirn[i], 17), o, DIM dur(tot[i]) RST
+      }
+      if (m > 16) printf "  %sand %d more%s\n", DIM, m - 16, RST
+      printf "  %s  %s%s%s %sbuilding or testing%s   %s%s%s %snext to another agent%s\n", pad("", 28), MAG, one, RST, DIM, RST, YEL, two, RST, DIM, RST
+    }'
+}
+
+# ---- edits: did two agents change the same file? Read from the same logs, from what they edited (not from the files) ----
+edit_runs() { # time<TAB>agent<TAB>session<TAB>file, for the last $1 days
+  local dirs=() d since; since=$(( $(date +%s) - $1 * 86400 ))
+  if [ "$OS" = mac ]; then since=$(date -u -r "$since" +%Y-%m-%dT%H:%M:%S); else since=$(date -u -d "@$since" +%Y-%m-%dT%H:%M:%S); fi
+  for d in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects" "${CODEX_HOME:-$HOME/.codex}/sessions" "${CODEX_HOME:-$HOME/.codex}/archived_sessions"; do [ -d "$d" ] && dirs+=("$d"); done
+  (( ${#dirs[@]} )) || return 0
+  find "${dirs[@]}" -name '*.jsonl' -type f -mtime "-$1" -print0 2>/dev/null \
+    | LC_ALL=C xargs -0 grep -HE -e '"name":"(Edit|Write|MultiEdit|NotebookEdit)"' -e '[*]{3} (Update|Add) File: ' -e '"type":"turn_context"' /dev/null 2>/dev/null \
+    | LC_ALL=C awk -v since="$since" '
+      function str(s) { s = substr(s, 1, 4000); match(s, /^([^"\\]|\\.)*/); return substr(s, 1, RLENGTH) }
+      { i = index($0, ":{"); if (!i) next; f = substr($0, 1, i - 1); s = substr($0, i + 1); g = f; sub(/\/subagents\/[^\/]*$/, "", g); sub(/\.jsonl$/, "", g)
+        if (index(s, "\"type\":\"turn_context\"")) { if ((i = index(s, "\"cwd\":\"")) > 0) cwd[f] = str(substr(s, i + 7)); next }
+        i = index(s, "\"timestamp\":\"2"); if (!i) next; t = substr(s, i + 13, 19); if (t < since) next
+        if (f !~ /\/(archived_)?sessions\//) { r = s
+          while (match(r, /"type":"tool_use","id":"[^"]*","name":"(Edit|Write|MultiEdit|NotebookEdit)"/)) { r = substr(r, RSTART + RLENGTH); i = index(r, "_path\":\""); if (i && i < 200000) { p = str(substr(r, i + 8)); if (p != "") print t "\tclaude\t" g "\t" p } }
+        } else if (s ~ /"type":"(custom_tool_call|function_call)"/) { r = s
+          while (match(r, /[*][*][*] (Update|Add) File: /)) { r = substr(r, RSTART + RLENGTH); match(r, /^([^"\\]|\\[^n])*/); p = substr(r, 1, RLENGTH); if (p == "") continue; if (p !~ /^(\/|[A-Za-z]:)/ && (f in cwd)) p = cwd[f] "/" p; print t "\tcodex\t" g "\t" p } } }' | LC_ALL=C sort
+}
+edits_mode() {
+  banner "$( (( HIST_DAYS == 1 )) && echo "last 24 hours" || echo "last $HIST_DAYS days")"
+  edit_runs "$HIST_DAYS" | uawk -F'\t' -v days="$HIST_DAYS" -v home="$HOME" -v tz="$(date +%z)" -v redact="$REDACT" "$AWKLIB$clock_lib"'
+    { n++; p = $4; t = substr($1, 9, 2) * 86400 + substr($1, 12, 2) * 3600 + substr($1, 15, 2) * 60 + substr($1, 18, 2)
+      if (!(p in c)) { ord[++m] = p }; if (!($3 in id)) id[$3] = $2 " " (++na[$2])
+      # it only counts when another session changed the same file less than an hour earlier
+      if ((p in who) && who[p] != $3 && (d = t - lt[p]) >= 0 && d < 3600) { sw[p]++; if (!(p in mn) || d < mn[p]) mn[p] = d; at[p] = t }
+      if (!((p, $3) in s)) { s[p, $3] = 1; c[p]++; ag[p] = ag[p] ", " id[$3] }
+      who[p] = $3; lt[p] = t; ed[p]++ }
+    END {
+      if (!n) { printf "\n  No edits by Claude Code or Codex in the last %s.\n", (days == 1 ? "24 hours" : days " days"); exit }
+      for (i = 1; i <= m; i++) if (sw[ord[i]]) hot[++h] = ord[i]
+      if (!h) { printf "\n  %sNo two agents changed the same file within an hour.%s %s, %s.\n", BLD, RST, pl(n, "edit", "edits"), pl(m, "file", "files"); exit }
+      for (i = 2; i <= h; i++) { x = hot[i]; for (j = i - 1; j > 0 && sw[hot[j]] < sw[x]; j--) hot[j + 1] = hot[j]; hot[j + 1] = x }
+      printf "\n  %s%s changed by more than one agent within an hour.%s\n  One may have undone the other: check git diff, or use a worktree each.\n\n", YEL BLD, pl(h, "file was", "files were"), RST
+      FW = W - 56; printf "  %s%s  %6s  %9s  %7s  %s%s\n", DIM, pad("File", FW), "Edits", "Handovers", "Closest", "Agents", RST
+      for (i = 1; i <= h && i <= 15; i++) { p = hot[i]; q = p; if (index(q, home) == 1) q = "~" substr(q, length(home) + 1); if (ulen(q) > FW) q = ELL substr(q, length(q) - FW + 2); if (redact + 0) q = "file " i
+        printf "  %s  %6d  %9d  %7s  %s%s%s\n", pad(q, FW), ed[p], sw[p], dur(mn[p]), MAG, fit(substr(ag[p], 3), W - FW - 32), RST }
+      if (h > 15) printf "  %sand %d more%s\n", DIM, h - 15, RST
+    }'
+}
+
+# ---- worktrees: which agent worktrees can go? Asks git, changes nothing (no optional locks, no hooks) ----
+gitq() { GIT_OPTIONAL_LOCKS=0 git -c core.fsmonitor=false -C "$@" 2>/dev/null; }
+worktree_rows() { # state<TAB>MB<TAB>days since it was made<TAB>detail<TAB>path<TAB>repo; state: go, look, busy, gone
+  local repo main base seen="|" p used
+  used=$(printf '%s\n' "$FOLDERS" | cut -f2)
+  { history_dirs; printf '%s\n' "$used"; } | awk 'NF && !s[$0]++' | while IFS= read -r repo; do
+    main=$(gitq "$repo" worktree list --porcelain | sed -n '1s/^worktree //p'); [ -n "$main" ] || continue
+    case $seen in *"|$main|"*) continue ;; esac; seen="$seen$main|"
+    base=$(gitq "$main" symbolic-ref -q --short refs/remotes/origin/HEAD); [ -n "$base" ] || for p in main master; do gitq "$main" rev-parse -q --verify "refs/heads/$p" >/dev/null && { base=$p; break; }; done
+    gitq "$main" worktree list --porcelain | sed -n 's/^worktree //p' | sed 1d | while IFS= read -r p; do
+      if [ ! -d "$p" ]; then printf 'gone\t0\t0\tthe folder is gone, git still lists it\t%s\t%s\n' "$p" "$main"; continue; fi
+      local dirty ahead when mb_ state=go why_="merged, nothing unsaved"
+      dirty=$(gitq "$p" status --porcelain | awk 'END { print NR }'); when=$(mtime "$p/.git" 2>/dev/null); mb_=$(du -sk "$p" 2>/dev/null | awk '{ printf "%d", $1 / 1024 }')
+      ahead=$( [ -n "$base" ] && gitq "$p" rev-list --count "$base..HEAD")
+      if [ -z "$ahead" ]; then state=look; why_="could not compare it with the main branch"; elif (( ahead > 0 )); then state=look; why_="$(pl "$ahead" commit) not in $base"; fi
+      if (( dirty > 0 )); then state=look; why_="$(pl "$dirty" "unsaved change")$( [ "${ahead:-0}" != 0 ] && [ -n "$ahead" ] && echo ", $why_")"; fi
+      if [ $state = go ] && (( $(date +%s) - ${when:-0} < 86400 )); then state=look; why_="made in the last day"; fi
+      if printf '%s\n' "$used" | awk -v p="$p" '$0 == p || index($0, p "/") == 1 { f = 1 } END { exit !f }'; then state=busy; why_="an agent is working in it"; fi
+      printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$state" "${mb_:-0}" "$(( ( $(date +%s) - ${when:-$(date +%s)} ) / 86400 ))" "$why_" "$p" "$main"
+    done
+  done
+}
+worktrees_mode() {
+  command -v git >/dev/null 2>&1 || { echo "yare-doctor worktrees needs git." >&2; return 2; }
+  banner "worktrees"; SCAN=$(scan); gather
+  [ -t 2 ] && printf '  %sLooking...%s\r' "$D" "$X" >&2
+  local rows; rows=$(worktree_rows | awk '!s[$0]++' | sort -t"$TAB" -k2,2nr)
+  [ -t 2 ] && printf '\r\033[K' >&2
+  if [ -z "$rows" ]; then printf '\n  No extra worktrees in the folders your agents worked in over the last 30 days.\n'; return 0; fi
+  # Windows does not say which folder a program works in, so there the person has to look
+  local inside="no agent inside"; if (( SESS_N > 0 )) && [ -z "$FOLDERS" ]; then inside="but check that no agent is inside"; fi
+  echo "$rows" | uawk -F'\t' -v home="$HOME" -v redact="$REDACT" -v inside="$inside" "$AWKLIB"'
+    function show(k, title, sub_, col,   i, q) { if (!cn[k]) return; printf "\n  %s%s%s  %s%s%s\n", BLD, title, RST, DIM, sub_, RST
+      for (i = 1; i <= NR; i++) if (st[i] == k) { q = pa[i]; if (index(q, home) == 1) q = "~" substr(q, length(home) + 1); if (ulen(q) > W - 62) q = ELL substr(q, length(q) - (W - 62) + 2); if (redact + 0) q = "worktree " i
+        printf "  %s %8s  %s%5s  %s%s\n", pad(q, W - 62), (sz[i] ? mb(sz[i]) : "-"), DIM, (k == "gone" ? "" : da[i] "d"), (k == "go" ? "" : fit(wh[i], 40)), RST } }
+    { st[NR] = $1; sz[NR] = $2; da[NR] = $3; wh[NR] = $4; pa[NR] = $5; re[NR] = $6; cn[$1]++; if ($1 == "go") free += $2; tot += $2 }
+    END {
+      if (cn["go"]) printf "\n  %s%s can go, which frees %s.%s\n", BLD, pl(cn["go"], "worktree", "worktrees"), mb(free), RST
+      else printf "\n  %sNone of the %s can go yet.%s They take %s.\n", BLD, pl(NR, "worktree", "worktrees"), RST, mb(tot)
+      show("go", "Can go", "merged, nothing unsaved, " inside); show("look", "Look first", "holds work that exists nowhere else, or was squash-merged"); show("busy", "In use"); show("gone", "Already deleted", "git still lists them")
+      if (!(redact + 0) && (cn["go"] || cn["gone"])) { printf "\n  %sTo remove them yourself (ignored files, such as .env, go with them):%s\n", DIM, RST
+        for (i = 1; i <= NR; i++) if (st[i] == "go") printf "  git -C %s worktree remove %s\n", quote(re[i]), quote(pa[i]); else if (st[i] == "gone" && !pr[re[i]]++) printf "  git -C %s worktree prune\n", quote(re[i]) }
+    }
+    function quote(s,   q) { q = sprintf("%c", 39); if (s ~ /^[A-Za-z0-9_.\/:@+-]+$/) return s; gsub(q, q "\\" q q, s); return q s q }'
+}
+
+# ---- ping: tell me when an agent finishes its turn. Reads the end of the logs that changed; rings the bell and shows a notification ----
+turn_states() { # state<TAB>stamp<TAB>agent<TAB>folder<TAB>log, for the logs written to in the last $1 minutes
+  local dirs=() d f
+  for d in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects" "${CODEX_HOME:-$HOME/.codex}/sessions"; do [ -d "$d" ] && dirs+=("$d"); done
+  (( ${#dirs[@]} )) || return 0
+  find "${dirs[@]}" -name '*.jsonl' -type f ! -path '*/subagents/*' -mmin "-$1" 2>/dev/null | while IFS= read -r f; do
+    tail -c 400000 "$f" | LC_ALL=C grep -E -e '"type":"(assistant|user|task_started|task_complete|turn_aborted)"' | tail -n 1 | LC_ALL=C awk -v f="$f" '
+      { i = index($0, "\"timestamp\":\"2"); t = i ? substr($0, i + 13, 23) : ""; c = ""; if ((i = index($0, "\"cwd\":\"")) > 0) { c = substr($0, i + 7); sub(/".*/, "", c); sub(/\/\.claude\/worktrees\/.*/, "", c); n = split(c, a, /[\/\\]+/); c = a[n] }
+        a_ = (f ~ /\/sessions\//) ? "codex" : "claude"; done = (index($0, "\"stop_reason\":\"end_turn\"") || index($0, "\"type\":\"task_complete\"") || index($0, "\"type\":\"turn_aborted\"") || index($0, "[Request interrupted by user"))
+        print (done ? "done" : "working") "\t" t "\t" a_ "\t" c "\t" f }'
+  done
+}
+# compares two rounds of turn_states and prints the turns that ended in between
+turns_ended() { awk -F'\t' 'NR == FNR { s[$5] = $1; t[$5] = $2; next } $1 == "done" && ($5 in s) && (s[$5] == "working" || t[$5] != $2) { print $3 "\t" $4 }' <(printf '%s\n' "$1") <(printf '%s\n' "$2"); }
+ping_mode() {
+  NOTIFY=1; banner "ping"
+  local old new a f n
+  old=$(turn_states 600); n=$(printf '%s\n' "$old" | awk -F'\t' '$1 == "working" { n++ } END { print n + 0 }')
+  printf '\n  You will hear a bell when Claude Code or Codex finishes. %s%s working now. Ctrl-C stops.%s\n\n' "$D" "$(pl "$n" agent "agents")" "$X"
+  trap 'printf "\n"; exit 0' INT TERM
+  while true; do
+    sleep 2; new=$(turn_states 600)
+    while IFS=$'\t' read -r a f; do
+      [ -n "$a" ] || continue; if (( REDACT )) || [ -z "$f" ]; then f=""; else f=" in $f"; fi
+      printf '  %s%s%s  %s%s%s%s finished\n' "$D" "$(date +%H:%M:%S)" "$X" "$CM" "$a" "$X" "$f"; [ -t 1 ] && printf '\a'
+      notify_mac "$a is done" "$a$f finished its turn"
+    done <<< "$(turns_ended "$old" "$new")"
+    old=$new
+  done
+}
+
+# ---- disk: how much space the agents' own files take (chats, logs, worktrees, caches). It only measures ----
+disk_mode() {
+  banner "disk space"
+  [ -t 2 ] && printf '  %sMeasuring... (big folders can take a minute)%s\r' "$D" "$X" >&2
+  local c="${CLAUDE_CONFIG_DIR:-$HOME/.claude}" o="${CODEX_HOME:-$HOME/.codex}" as="$HOME/Library/Application Support" ca="$HOME/Library/Caches"
+  if [ "$OS" = linux ]; then as="${XDG_CONFIG_HOME:-$HOME/.config}"; ca="${XDG_CACHE_HOME:-$HOME/.cache}"; fi
+  if [ "$OS" = win ]; then as="${APPDATA:-}"; ca="${LOCALAPPDATA:-}"; fi
+  local rows; rows=$(
+    { printf '%s\t%s\t%s\n' "Claude Code" "chats and logs" "$c/projects" "Claude Code" "undo copies of files" "$c/file-history" "Claude Code" "debug logs" "$c/debug" "Claude Code" "installed versions" "$HOME/.local/share/claude" "Claude Code" "plugins" "$c/plugins" "Claude Code" "cache" "$ca/claude-cli-nodejs" \
+        "Claude app" "app data" "$as/Claude" "Codex" "chats and logs" "$o/sessions" "Codex" "archived chats" "$o/archived_sessions" "Codex" "worktrees" "$o/worktrees" "Codex" "logs" "$o/log" "Codex" "packages and caches" "$o/packages" \
+        "Cursor" "chats and extensions" "$HOME/.cursor" "Cursor" "app data" "$as/Cursor" "Gemini" "chats and logs" "$HOME/.gemini" "OpenCode" "chats and logs" "$HOME/.local/share/opencode" "Goose" "chats and logs" "$HOME/.local/share/goose" "Copilot" "chats and logs" "$HOME/.copilot" "Windsurf" "chats and logs" "$HOME/.codeium" "Playwright" "test browsers" "$ca/ms-playwright" "Playwright" "test browsers" "$HOME/.cache/ms-playwright"
+      history_dirs | while IFS= read -r p; do [ -d "$p/.claude/worktrees" ] && printf 'Claude Code\tworktrees in %s\t%s\n' "${p##*/}" "$p/.claude/worktrees"; done
+    } | awk -F'\t' '!seen[$3]++' | while IFS=$'\t' read -r who what p; do
+      [ -d "$p" ] && [ ! -L "$p" ] && { du -sk "$p" 2>/dev/null | awk -v w="$who" -v t="$what" -v p="$p" '{ printf "%d\t%s\t%s\t%s\n", $1 / 1024, w, t, p }' & }
+      if (( $(jobs -rp | wc -l) >= 4 )); then wait; fi
+    done; wait)
+  [ -t 2 ] && printf '\r\033[K' >&2
+  section "WHAT YOUR AGENTS KEEP ON DISK" "$(disk_free_gb) GB is free"
+  if [ -z "$rows" ]; then printf '  No agent folders found in your home folder.\n'; return 0; fi
+  echo "$rows" | sort -nr | uawk -F'\t' -v home="$HOME" -v redact="$REDACT" "$AWKLIB"'
+    { tot += $1; if (NR == 1) mx = ($1 > 0 ? $1 : 1); if (redact + 0) { sub(/ in .*/, "", $3) }; p = $4; if (index(p, home) == 1) p = "~" substr(p, length(home) + 1)
+      if ($3 ~ /^worktrees/) wt += $1
+      if ($1 >= 1 && NR <= 14) printf "  %s%s%s %s %s%9s%s  %s%s%s\n", BLD, pad($2 " " $3, 40), RST, gbar($1 / mx * 0.7, 10), "", mb($1), RST, DIM, (redact + 0 ? "" : fit(p, W - 68)), RST }
+    END { printf "  %s%s %9s%s\n", BLD, pad("In total", 51), mb(tot), RST
+      printf "\n  %sYours to keep or remove: chats are what lets you resume an old session. For worktrees: yare-doctor worktrees%s\n", DIM, RST }'
+}
+# folders Claude Code worked in during the last 30 days, from its logs
+history_dirs() {
+  [ -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects" ] || return 0
+  find "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects" -maxdepth 2 -name '*.jsonl' -type f -mtime -30 2>/dev/null | head -400 | while IFS= read -r f; do
+    LC_ALL=C grep -m1 -o '"cwd":"[^"]*"' "$f" 2>/dev/null; done | sed 's/^"cwd":"//; s/"$//; s#\\\\#/#g; s#/\.claude/worktrees/.*##' | sort -u
+}
+
+# ---- port N: what is holding this port, and which agent started it. ports: every port agents hold ----
+port_pids() {
+  case $OS in
+    mac) lsof -nP -iTCP:"$1" -sTCP:LISTEN -Fp 2>/dev/null | sed -n 's/^p//p' ;;
+    linux) listening | awk -v p="$1" '$2 == p { print $1 }' ;;
+    win) echo "$WINB" | awk -v p="$1" '$1 == "@port" && $3 == p { print $2 }' ;;
+  esac | sort -un
+}
+port_mode() {
+  if [ "$OS" = win ]; then WINB=$(win_bundle); fi
+  local pids p; pids=$(port_pids "$PORT_NO")
+  if [ -z "$pids" ]; then
+    banner "port $PORT_NO"
+    printf '\n  Nothing you can see is listening on port %s.%s\n' "$PORT_NO" "$([ "$OS" = linux ] && [ "$(id -u)" != 0 ] && echo " (Another user's program would need sudo to show.)")"; return 1
+  fi
+  for p in $pids; do WHY_PID=$p; why; printf '\n  %sTo free port %s: %s %s   (this script never runs it)%s\n' "$D" "$PORT_NO" "$KILL" "$p" "$X"; done
+}
+ports_mode() {
+  prepare; banner "ports"
+  if (( PORT_N == 0 )); then printf '\n  No agent session is holding a port open.\n  %sTo look up any port: yare-doctor port 3000%s\n' "$D" "$X"; return 0; fi
+  sec_ports; printf '\n  %sWho started one: yare-doctor port NUMBER%s\n' "$D" "$X"
+}
+
+# ---- mcp: the MCP servers your sessions started, counted by name ----
+mcp_mode() {
+  WANT_TREE=1; prepare; banner "MCP servers"
+  section "MCP SERVERS RUNNING NOW" "each session starts its own copies"
+  echo "$SCAN" | uawk -F'\t' -v left="$(echo "$SCAN" | awk -F'\t' '$1 == "LEFT" && tolower($6) ~ /mcp|context7/ { n++; m += $4 } END { print n + 0, m + 0 }')" "$AWKLIB"'
+    $1 == "MCPX" { par[$2] = $3; own[$2] = $4; mem[$2] = $5; nm[$2] = $6 }
+    END {
+      # "uvx some-mcp" and the python it starts are one server: count the outermost, add up the memory
+      for (p in nm) { q = p; while (par[q] in nm) q = par[q]; k = nm[q]; tm[k] += mem[p]; tot += mem[p]
+        if (q == p) { c[k]++; n++; if (!((k, own[p]) in s)) { s[k, own[p]] = 1; sc[k]++ } } }
+      split(left, l, " ")
+      if (!n) printf "  No MCP servers inside agent sessions.\n"
+      for (k in c) ord[++m] = k
+      for (i = 2; i <= m; i++) { t = ord[i]; for (j = i - 1; j > 0 && tm[ord[j]] < tm[t]; j--) ord[j + 1] = ord[j]; ord[j + 1] = t }
+      for (i = 1; i <= m && i <= 15; i++) { k = ord[i]; printf "  %s%3d x%s  %s %s%9s%s  %sin %s%s\n", (c[k] > 2 ? YEL : "") BLD, c[k], RST, pad(k, 38), heat(tm[k], 500, 2000), mb(tm[k]), RST, DIM, pl(sc[k], "session", "sessions"), RST }
+      if (n) printf "\n  %s%s%s, %s in total.%s\n", BLD, pl(n, "server", "servers"), RST, mb(tot), (n > m ? " " DIM (n - m) " of them " (n - m == 1 ? "is a copy" : "are copies") " of one already running." RST : "")
+      if (l[1] > 0) printf "  %s%s left behind (%s).%s See: yare-doctor cleanup\n", YEL, pl(l[1], "more server is", "more servers are"), mb(l[2]), RST
     }'
 }
 
 # ---- --cleanup: what could be closed, with the commands. It only prints; nothing is ever run ----
-cleanup_mode() {
-  prepare
-  banner "$VERSION $MID cleanup suggestions $MID read-only, prints commands only"
-  local any=0 out
-  section "SAFE TO CLOSE" "left behind by sessions that ended"
-  out=$(echo "$SCAN" | uawk -F'\t' -v redact="$REDACT" "$AWKLIB"'$1 == "LEFT" { printf "  %s%s%s kill %-7s %s# %s, %s, running %s%s\n", GRN, DOT, RST, $2, DIM, ((redact + 0) ? "helper" : fit($6, 40)), mb($4), $5, RST }')
-  if [ -n "$out" ]; then echo "$out"; any=1; else printf '  %snothing left behind%s\n' "$D" "$X"; fi
-  section "CHECK FIRST" "may still be wanted"
-  out=$(echo "$SCAN" | uawk -F'\t' "$AWKLIB"'$1 == "SESS" && $12 == 1 { printf "  %s%s%s kill %-7s %s# %s looks forgotten: open %s, %s. Better: close it from %s%s\n", YEL, DOT, RST, $3, DIM, $2, $4, mb($7), ($15 == "-" ? "its window" : $15), RST }
-    $1 == "STUCK" { printf "  %s%s%s kill -9 %-4s %s# %s in %s is %s%s\n", YEL, DOT, RST, $2, DIM, $5, $3, ($4 == "Z" ? "a zombie (its parent has to collect it)" : "suspended; kill -CONT to resume instead"), RST }
-    $1 == "DETACH" { printf "  %s%s%s kill %-7s %s# %s at %.0f%% CPU, started by %s: yours? look before closing%s\n", YEL, DOT, RST, $2, DIM, $4, $3, $5, RST }')
+cleanup_mode() { prepare; banner "clean up"; cleanup_body; }
+cleanup_body() {
+  local safe look both cw ww
+  # rows are: command, what it is, memory, how long it has run
+  safe=$(echo "$SCAN" | awk -F'\t' -v redact="$REDACT" -v k="$KILL" '
+    function age(t,   d, x, p, n, i, s) { if (index(t, "-")) { split(t, x, "-"); d = x[1]; t = x[2] } n = split(t, p, ":"); for (i = 1; i <= n; i++) s = s * 60 + p[i]; s += d * 86400
+      if (s >= 86400) return int(s / 86400) "d " int(s % 86400 / 3600) "h"; if (s >= 3600) return int(s / 3600) "h " int(s % 3600 / 60) "m"; return int(s / 60) "m" }
+    function brief(c,   n, a, i, p, m, o) { n = split(c, a, " "); for (i = 1; i <= n; i++) { m = split(a[i], p, "/"); o = o (i > 1 ? " " : "") ((m > 1 && p[m] != "") ? p[m] : a[i]) } return o }
+    $1 == "LEFT" { printf "%s %s\t%s\t%s\t%s\n", k, $2, ((redact + 0) ? "helper" : brief($6)), ($4 >= 1024 ? sprintf("%.1f GB", $4 / 1024) : $4 " MB"), age($5) }')
+  look=$(echo "$SCAN" | awk -F'\t' -v k="$KILL" '
+    function mb(v) { return (v >= 1024) ? sprintf("%.1f GB", v / 1024) : sprintf("%d MB", v) }
+    $1 == "SESS" && $12 == 1 { printf "%s %s\t%s, better closed in %s\t%s\t%s\n", k, $3, $2, ($15 == "-" ? "its window" : $15), mb($7), $4 }
+    $1 == "STUCK" { printf "kill -9 %s\t%s in %s, %s\t\t\n", $2, $5, $3, ($4 == "Z" ? "a zombie: its parent collects it" : "suspended (kill -CONT resumes it)") }
+    $1 == "DETACH" { printf "%s %s\t%s at %.0f%% of a core, from %s: yours?\t\t\n", k, $2, $4, $3, $5 }')
   if [ -n "$LOCKS" ]; then
-    local lk; lk=$(echo "$LOCKS" | uawk -F'\t' -v r="$REDACT" "$AWKLIB"'{ printf "  %s%s%s rm %-7s %s# stale git lock, %dm old%s\n", YEL, DOT, RST, (r + 0 ? "<lock file>" : "\"" $1 "\""), DIM, $3 / 60, RST }')
-    out="${out:+$out$'\n'}$lk"
+    look="${look:+$look$'\n'}$(echo "$LOCKS" | awk -F'\t' -v r="$REDACT" '{ m = int($3 / 60); printf "rm %s\tstale git lock\t\t%s\n", (r + 0 ? "<lock file>" : "\"" $1 "\""), (m >= 60 ? int(m / 60) "h " m % 60 "m" : m "m") }')"
   fi
-  if [ -n "$out" ]; then echo "$out"; any=1; else printf '  %snothing to check%s\n' "$D" "$X"; fi
-  section "SUMMARY"
-  printf '  Closing the safe ones and the forgotten sessions frees about %s%s%s of memory.\n' "$B" "$(fmt_size "${RECLAIM_MB}M")" "$X"
-  printf '  %sThis tool never runs any of these. Use kill PID (polite), then kill -9 PID only if it ignores that.%s\n' "$D" "$X"
-  if (( ! any )); then printf '\n  %s%s Nothing to clean up.%s\n' "$G" "$OK" "$X"; fi
+  if [ -z "$safe$look" ]; then printf '\n  %sNothing to clean up.%s No leftovers, forgotten sessions or stuck processes.\n' "$B" "$X"
+  else
+    printf '\n  %sClosing these frees about %s of memory.%s\n' "$B" "$(fmt_size "${RECLAIM_MB}M")" "$X"
+    both="$safe"$'\n'"$look"
+    cw=$(printf '%s\n' "$both" | awk -F'\t' 'length($1) <= 32 && length($1) > w { w = length($1) } END { print (w > 9 ? w : 9) }')
+    ww=$((COLS - cw - 25)); if (( ww > 48 )); then ww=48; fi
+    printf '\n  %s%-*s  %-*s  %8s  %7s%s\n' "$D" "$cw" "Command" "$ww" "What it is" "Memory" "Running" "$X"
+    if [ -n "$safe" ]; then printf '  %sSafe to close%s  %sleft behind by agents that ended%s\n' "$B" "$X" "$D" "$X"; cleanup_rows "$safe" "$cw" "$ww"; fi
+    if [ -n "$look" ]; then if [ -n "$safe" ]; then echo; fi; printf '  %sCheck first%s  %smay still be wanted%s\n' "$B" "$X" "$D" "$X"; cleanup_rows "$look" "$cw" "$ww"; fi
+    printf '\n  %sThe doctor never runs these: copy the command you want. %s%s\n' "$D" "$( [ "$OS" = win ] && echo "Save your work first." )" "$X"
+  fi
+  printf '\n  %sTo free disk space: yare-doctor worktrees, yare-doctor disk%s\n' "$D" "$X"
+}
+cleanup_rows() { # $1 = rows, $2 and $3 = widths of the command and description columns
+  printf '%s\n' "$1" | uawk -F'\t' -v CW="$2" -v WW="$3" "$AWKLIB"'NF {
+    c = $1; if (ulen(c) > CW) { print "  " c; c = "" }
+    print "  " pad(c, CW) "  " DIM pad($2, WW) RST "  " rp($3, 8) "  " DIM rp($4, 7) RST }'
 }
 
 # ---- --prom: Prometheus text format, for node_exporter's textfile collector ----
@@ -2431,25 +3129,25 @@ prom_mode() {
 installed_scan() {
   local dirs d a f found run
   dirs="${PATH//:/ } $HOME/.local/bin $HOME/.claude/local $HOME/.npm-global/bin $HOME/.bun/bin $HOME/.cargo/bin $HOME/.opencode/bin $HOME/.cursor/bin $HOME/.volta/bin $HOME/go/bin /opt/homebrew/bin /usr/local/bin"
-  for a in claude codex gemini opencode aider cursor-agent amp goose crush droid qwen kiro-cli copilot hermes auggie cline plandex openhands kimi devin kilo cn grok junie jules; do
+  for a in claude codex gemini opencode aider cursor-agent amp goose crush droid qwen kiro-cli copilot hermes auggie cline plandex openhands kimi devin kilo cn grok junie jules agy; do
     found=""
     for d in $dirs; do
       [ -n "$d" ] || continue
       f="$d/$a"
       if [ -x "$f" ] && [ ! -d "$f" ]; then found="$f"; break; fi
     done
-    run=$(echo "$SCAN" | awk -F'\t' -v a="$a" '$1 == "SESS" { split($2, p, "#"); if (p[1] == a || (a == "cn" && p[1] == "continue")) c++ } END { print c + 0 }')
+    run=$(echo "$SCAN" | awk -F'\t' -v a="$a" '$1 == "SESS" { split($2, p, "#"); if (p[1] == a || (a == "cn" && p[1] == "continue") || (a == "agy" && p[1] == "antigravity")) c++ } END { print c + 0 }')
     if [ -n "$found" ] || [ "$run" -gt 0 ]; then printf '%s\t%s\t%s\n' "$a" "${found:--}" "$run"; fi
   done
 }
 
 installed_mode() {
   prepare
-  banner "$VERSION $MID installed agents $MID read-only, nothing is run"
+  banner "installed agents"
   installed_body
 }
 installed_body() {
-  section "CODING AGENTS FOUND ON THIS MAC" "looked for by name in your PATH and the usual install folders"
+  section "CODING AGENTS ON THIS $(echo "$MACH" | tr a-z A-Z)" "looked for by name in your PATH and the usual install folders"
   local n=0 a where run state
   while IFS=$'\t' read -r a where run; do
     [ -n "$a" ] || continue
@@ -2461,7 +3159,7 @@ installed_body() {
   if (( n == 0 )); then printf '  %sNo coding agent found in PATH or the usual install folders.%s\n' "$D" "$X"; fi
   section "APPS THAT RUN AGENTS" "installed in /Applications or ~/Applications"
   local app m=0 d
-  for app in "Claude" "Codex" "ChatGPT" "Cursor" "Windsurf" "Zed" "Conductor" "Warp" "Ghostty" "iTerm" "Visual Studio Code" "T3 Code" "T3 Code (Beta)" "Xcode"; do
+  for app in "Claude" "Codex" "ChatGPT" "Cursor" "Windsurf" "Antigravity" "Zed" "Conductor" "Warp" "Ghostty" "iTerm" "Visual Studio Code" "T3 Code" "T3 Code (Beta)" "Xcode"; do
     for d in /Applications "$HOME/Applications"; do
       if [ -d "$d/$app.app" ]; then printf '  %s%-20s%s %s\n' "$B" "$app" "$X" "${d/#$HOME/~}/$app.app"; m=$((m + 1)); break; fi
     done
@@ -2470,12 +3168,7 @@ installed_body() {
 }
 
 # ---- --sessions: just the sessions table ----
-sessions_mode() {
-  prepare
-  banner "$VERSION $MID sessions $MID read-only"
-  section "AGENT SESSIONS" "each agent and everything it started"
-  sessions_table
-}
+sessions_mode() { prepare; banner "agents"; echo; sessions_table 999 1; }
 
 # ---- --snippet launchd|cron|tmux|zsh|statusline: config you can paste to run the doctor automatically (printed, nothing is installed) ----
 snippet_mode() {
@@ -2496,9 +3189,27 @@ snippet_mode() {
      Every 10 minutes it shows a macOS notification when something needs a look. Remove it with launchctl unload (same file). -->
 EOF2
     ;;
-    cron) printf '# crontab -e   (cron cannot show notifications; use launchd for those). Writes one line to a log every 10 minutes:
+    cron) printf '# crontab -e   (cron cannot show notifications; use launchd or systemd for those). Writes one line to a log every 10 minutes:
 */10 * * * * /bin/bash %s --oneline >> $HOME/yare-doctor.log 2>&1
 ' "$me" ;;
+    systemd) cat <<EOF2
+# ~/.config/systemd/user/yare-doctor.service
+[Service]
+Type=oneshot
+ExecStart=/bin/bash $me --check --notify
+SuccessExitStatus=1 2
+
+# ~/.config/systemd/user/yare-doctor.timer
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=10min
+[Install]
+WantedBy=timers.target
+
+# Save the two parts as those files, then: systemctl --user enable --now yare-doctor.timer
+# Every 10 minutes it shows a notification when something needs a look. Stop it with: systemctl --user disable --now yare-doctor.timer
+EOF2
+    ;;
     tmux) printf '# ~/.tmux.conf: the one-line status on the right of the tmux bar, refreshed every 15 seconds
 set -g status-interval 15
 set -g status-right "#(/bin/bash %s --oneline) %%H:%%M"
@@ -2512,7 +3223,7 @@ alias doctor="/bin/bash %s"
   "statusLine": { "type": "command", "command": "/bin/bash %s --oneline" }
 }
 ' "$me" ;;
-    *) echo "usage: yare-doctor.sh --snippet launchd|cron|tmux|zsh|statusline   (prints configuration to paste; installs nothing)" >&2; return 2 ;;
+    *) echo "usage: yare-doctor.sh --snippet launchd|systemd|cron|tmux|zsh|statusline   (prints configuration to paste; installs nothing)" >&2; return 2 ;;
   esac
 }
 
@@ -2537,7 +3248,7 @@ EOF2
 }
 
 # ---- the tabbed screen: what plain `yare-doctor` opens in a terminal (clickable tabs, scrolling, refresh) ----
-TAB_NAMES=(Overview Sessions Processes Activity Findings Tree Agents Help)
+TAB_NAMES=(Now Agents Processes Week "Clean up" Help)
 tab_para() { printf '%s\n' "$1" | fold -s -w $((COLS - 4)) | sed "s/^/  ${D}/;s/\$/${X}/"; }
 sec_services() {
   (( SVC_N > 0 )) || return 0
@@ -2550,209 +3261,71 @@ sec_unknown() {
   echo "$SCAN" | uawk -F'\t' "$AWKLIB"'$1 == "UNK" { print "  " MAG DOT RST " " BLD pad($2, 22) RST "  " DIM "pid " $3 ", open " $4 RST }'
   tab_para "Run YARE_DOCTOR_AGENTS=NAME yare-doctor to include one, and send the output of: yare-doctor capture"
 }
-# Tab screens: short lines, one idea per row, nothing wider than the terminal. The full tables are in `yare-doctor plain`.
-verdict_tab() {
-  local n1 n2 n3
-  n1=$(printf '%s' "$NOTES" | awk -F'\t' '$1 == 1' | wc -l | tr -d ' ')
-  n2=$(printf '%s' "$NOTES" | awk -F'\t' '$1 == 2' | wc -l | tr -d ' ')
-  n3=$(printf '%s' "$NOTES" | awk -F'\t' '$1 == 3' | wc -l | tr -d ' ')
-  uawk -v a="$n1" -v l="$n2" -v g="$n3" "$AWKLIB"'BEGIN {
-    p = (a > 0) ? pill("r", "ACT ON IT") : (l > 0) ? pill("y", "WORTH A LOOK") : pill("g", "ALL CLEAR")
-    sep = "  " DIM MID RST "  "; s = ""
-    if (a > 0) s = RED BLD a " to act on" RST
-    if (l > 0) s = s (s != "" ? sep : "") YEL BLD l " to look at" RST
-    if (g > 0) s = s (s != "" ? sep : "") CYA g " good to know" RST
-    if (s == "") s = DIM "nothing to report" RST
-    print "  " p "  " s }'
-}
-dash_tab() {
-  local ver chip used en swmb onbat=0 pw
-  ver=${OSINFO%%,*}; chip=${OSINFO#*, }
-  used=$(( 100 - ${FREE:-100} ))
-  case $ENERGY in low) en="low power mode" ;; high) en="high power mode" ;; *) en="" ;; esac
-  if [ "${PSRC:-}" = battery ]; then pw="on battery"; onbat=1; else pw="plugged in"; fi
-  swmb=$(echo "${SWAP:-0M}" | awk '/G/ { v = $1; sub(/G/, "", v); print v * 1024; next } { v = $1; sub(/M/, "", v); print v + 0 }')
-  uawk -v cpus="$CORES" -v load="${LOAD:-0}" -v inuse="$(awk -v a="${ALL_CPU:-0}" -v c="$CORES" 'BEGIN { printf "%.1f", a / c }')" -v used="$used" -v unp="$UN_PCT" -v ns="$SESS_N" -v chipname="$chip" -v ver="$ver" -v mem="$MEM_GB" \
-    -v swap="$(fmt_size "${SWAP:-0M}")" -v swmb="$swmb" -v agmem="$(fmt_size "${AG_MB}M")" -v pw="$pw" -v onbat="$onbat" -v batt="${BATT:-}" -v en="$en" -v disk="${DISK:-?}" -v gpu="${GPU:-}" "$AWKLIB"'
-  function lbl(i, name, col,   a) { split(ICONS, a, " "); return col a[i] RST " " col BLD pad(name, 8) RST }
-  function row(i, name, col, f, val, l, a, b, c, extra) {
-    print "  " lbl(i, name, col) (f >= 0 ? gbar(f, 12) : sprintf("%12s", "")) "  " lcol(l) BLD rp(val, 6) RST "  " chip(l, a, b, c) (extra != "" ? "  " DIM extra RST : "")
-  }
-  BEGIN {
-    sep = DIM " " MID " " RST
-    print "  " lbl(1, "Mac", BLU) BLD chipname RST sep ORG cpus " cores" RST sep PNK mem " GB" RST sep BLU ver RST
-    pct = inuse + 0; if (pct > 100) pct = 100
-    row(2, "CPU", ORG, pct / 100, sprintf("%.0f%%", pct), lvl(pct, 70, 90), "calm", "busy", "overloaded", "load " sprintf("%.1f", load))
-    ml = lvl(used, 80, 90); sl = lvl(swmb, 2048, 8192); if (used < 70) sl = 0; l = (sl > ml) ? sl : ml
-    row(3, "Memory", PNK, used / 100, used "%", l, "fine", "tight", "short", (swmb + 0 > 0 ? swap " swap" : ""))
-    if (gpu != "" && gpu + 0 >= 70) row(4, "GPU", CYA, gpu / 100, gpu "%", lvl(gpu, 70, 90), "fine", "busy", "maxed", "")
-    l = (disk != "?") ? ((disk + 0 < 10) ? 2 : (disk + 0 < 25) ? 1 : 0) : 0
-    row(7, "Disk", BLU, -1, disk " GB", l, "roomy", "getting full", "almost full", "free")
-    if (onbat) { bl = (batt + 0 < 20) ? 2 : (batt + 0 < 40) ? 1 : 0; row(6, "Power", YEL, -1, batt "%", bl, "on battery", "on battery", "low battery", en) }
-    else row(6, "Power", YEL, -1, "", 0, "plugged in", "", "", en)
-  }'
-}
-# the top findings, one line each: the first sentence, cut to fit
-print_notes_short() {
-  local lv
-  for lv in 1 2 3 4; do printf '%s' "$NOTES" | awk -F'\t' -v l="$lv" '$1 == l'; done | uawk -F'\t' -v max="${1:-3}" "$AWKLIB"'
-    { if (++cnt > max) next
-      k = ($1 == 1) ? "r" : ($1 == 2) ? "y" : ($1 == 3) ? "c" : "g"; t = ($1 == 1) ? "ACT " : ($1 == 2) ? "LOOK" : ($1 == 3) ? "INFO" : " OK "
-      s = $2; p = index(s, ". "); if (p > 0) s = substr(s, 1, p - 1); sub(/\.$/, "", s)
-      if (ulen(s) > W - 12) gsub(/ \([^)]*\)/, "", s)
-      if (ulen(s) > W - 12) { s = ucut(s, W - 13); sub(/[ ,(:;]+[^ ]*$/, "", s); s = s ELL }
-      printf "  %s %s\n", pill(k, t), paint(s) }'
-}
-sessions_tab() {
-  if (( SESS_N == 0 )); then printf '  %sNo coding agent found running.%s\n' "$D" "$X"; return; fi
-  uawk -F'\t' -v lim="${1:-999}" "$AWKLIB"'
-    FNR == NR { n = split($2, a, "/"); fold[$1] = a[n]; next }
-    $1 == "SESS" && ++seen > lim { more++; next }
-    $1 == "SESS" {
-      if (!hdr++) { FW = W - 67; if (FW > 24) FW = 24; if (FW < 8) FW = 8
-        print "  " DIM "  " pad("SESSION", 10) "  " pad("FOLDER", FW) "  " pad("APP", 10) "  " rp("RUNNING", 7) "  " rp("CPU", 6) "  " rp("MEMORY", 8) "  " rp("ACTIVE", 8) RST }
-      dc = ($12 == 1) ? RED : ($16 >= 0 && $16 < 30) ? GRN : ($16 >= 0 && $16 < 600) ? CYA : DIM
-      print "  " dc DOT RST " " scol($2) BLD pad($2, 10) RST "  " BLU pad(($3 in fold) ? fold[$3] : "-", FW) RST "  " scol($15) pad($15, 10) RST "  " rp($4, 7) "  " heat($6, 50, 100) rp(sprintf("%.1f%%", $6), 6) RST "  " heat($7, 1500, 4000) rp(mb($7), 8) RST "  " dc rp($18, 8) RST
-      s = ""
-      if ($12 == 1) s = s pill("r", "looks forgotten") " "
-      if ($13 > 0) s = s pill("y", $13 " suspended") " "
-      if ($9 > 0) s = s YEL pl($9, "idle helper", "idle helpers") RST DIM " holding " mb($10) RST
-      if (s != "" && lim > 5) print "      " DIM ARR RST " " s
-    }
-    END { if (more > 0) print "  " DIM "+ " more " more on the Sessions tab (press 2)" RST }' <(printf '%s\n' "$FOLDERS") <(echo "$SCAN")
-}
-installed_tab() {
-  section "CODING AGENTS ON THIS MAC"
-  local n=0 a where run state apps="" app d
-  while IFS=$'\t' read -r a where run; do
-    [ -n "$a" ] || continue
-    n=$((n + 1))
-    if [ "$where" = "-" ]; then where="not in PATH"; else where="${where/#$HOME/~}"; fi
-    if [ "$run" -gt 0 ]; then state=$(printf '%s%s %-12s%s' "$G" "$DOT" "$run running" "$X"); else state=$(printf '%s%s %-12s%s' "$D" "$DOT" "not running" "$X"); fi
-    printf '  %s%-14s%s %s  %s%s%s\n' "$B" "$a" "$X" "$state" "$D" "${where:0:$((COLS - 36))}" "$X"
-  done <<< "$(installed_scan)"
-  if (( n == 0 )); then printf '  %sNo coding agent found in PATH or the usual install folders.%s\n' "$D" "$X"; fi
-  for app in "Claude" "Codex" "ChatGPT" "Cursor" "Windsurf" "Zed" "Conductor" "Warp" "Ghostty" "iTerm" "Visual Studio Code" "T3 Code" "T3 Code (Beta)" "Xcode"; do
-    for d in /Applications "$HOME/Applications"; do
-      if [ -d "$d/$app.app" ]; then apps="${apps:+$apps, }$app"; break; fi
-    done
-  done
-  if [ -n "$apps" ]; then section "APPS THAT RUN AGENTS"; tab_para "$apps"; fi
-}
-headline_tab() {
-  local n1 n2
-  n1=$(printf '%s' "$NOTES" | awk -F'\t' '$1 == 1' | wc -l | tr -d ' ')
-  n2=$(printf '%s' "$NOTES" | awk -F'\t' '$1 == 2' | wc -l | tr -d ' ')
-  uawk -v a="$n1" -v l="$n2" -v ns="$SESS_N" -v unp="${UN_PCT:-0}" -v agmem="$(fmt_size "${AG_MB}M")" "$AWKLIB"'BEGIN {
-    p = (a > 0) ? pill("r", "ACT ON IT") : (l > 0) ? pill("y", "WORTH A LOOK") : pill("g", "ALL CLEAR")
-    if (ns == 0) s = "No coding agents are running right now."
-    else s = ns (ns == 1 ? " agent session" : " agent sessions") " using " BLD (unp + 0 < 10 ? sprintf("%.1f", unp) : sprintf("%.0f", unp)) "%" RST " of the CPU, " BLD agmem RST " of memory"
-    print "  " p "  " s }'
-}
-tab_overview() {
-  headline_tab
-  section "THIS MAC"
-  dash_tab
-  section "YOUR AGENTS"
-  sessions_tab 4
-  section "WHAT STANDS OUT"
-  print_notes_short 3
-  local n_all; n_all=$(printf '%s' "$NOTES" | awk 'NF { n++ } END { print n + 0 }')
-  if (( n_all > 3 )); then printf '  %s+ %d more: press 5 for all findings%s\n' "$D" "$((n_all - 3))" "$X"; fi
-}
-tab_sessions() {
-  section "AGENT SESSIONS"
-  sessions_tab
-  sec_services
-}
-tab_processes() {
-  section "USING THE CPU"
-  cpu_table
-  sec_groups
-}
-tab_activity() {
-  local any=0
-  if (( B_AGENT + B_OWN > 0 )); then sec_builds; any=1; fi
-  if (( RUN_N + STUCK_N > 0 )); then sec_needs; any=1; fi
-  if (( DUP_N > 0 )); then sec_helpers; any=1; fi
-  if (( PORT_N > 0 )); then sec_ports; any=1; fi
-  if [ -n "$AWAKE" ]; then sec_awake; any=1; fi
-  if (( LEFT_N > 0 )); then sec_left; any=1; fi
-  if (( ! any )); then section "ACTIVITY"; printf '  %s%s%s No builds, leftovers, held ports or repeated helpers right now.\n' "$G" "$OK" "$X"; fi
-}
-tab_findings() {
-  section "ALL FINDINGS"
-  if [ -z "$(printf '%s' "$NOTES" | awk 'NF')" ]; then printf '  %s%s Nothing to report.%s\n' "$G" "$OK" "$X"; else print_notes 999 1; fi
-  printf '  %sACT fix it now  %s  LOOK worth a look  %s  INFO good to know%s\n' "$D" "$MID" "$MID" "$X"
-  sec_unknown
-}
-tab_tree() {
-  section "PROCESS TREE"
-  tree_body
+# The five tabs of the screen
+tab_now() {
+  verdict; echo; dash
+  if (( SESS_N > 0 )); then echo; sessions_table 12 0 1; fi
+  if has_notes; then echo; print_notes; fi
 }
 tab_agents() {
-  installed_tab
-  sec_unknown
+  if (( SESS_N > 0 )); then echo; tree_body; else printf '\n  %sNo coding agent is running.%s\n' "$D" "$X"; fi
+  sec_services; sec_unknown; installed_line
+}
+tab_processes() { echo; procs_table; sec_helpers; sec_ports; sec_awake; }
+tab_cleanup() { cleanup_body; }
+# the agents that are installed but have no session open, on one line
+installed_line() {
+  local idle; idle=$(installed_scan | awk -F'\t' '$3 == 0 { printf "%s%s", (n++ ? ", " : ""), $1 }')
+  if [ -n "$idle" ]; then printf '\n'; tab_para "Installed, not running: $idle"; fi
 }
 tab_help() {
   section "KEYS"
-  printf '  %s%-18s%s %s\n' "$B" "Left / Right, Tab" "$X" "next tab (or click its name)"
-  printf '  %s%-18s%s %s\n' "$B" "1 to 8" "$X" "jump to a tab"
-  printf '  %s%-18s%s %s\n' "$B" "Up / Down, wheel" "$X" "scroll;  g / G: top / bottom"
-  printf '  %s%-18s%s %s\n' "$B" "r  /  a" "$X" "refresh now  /  auto-refresh every 5 s"
-  printf '  %s%-18s%s %s\n' "$B" "q, Ctrl-C" "$X" "quit"
-  section "MORE"
-  printf '  %s%-22s%s %s\n' "$B" "yare-doctor plain" "$X" "the full report as text"
-  printf '  %s%-22s%s %s\n' "$B" "yare-doctor watch 60" "$X" "did an agent build overlap yours?"
-  printf '  %s%-22s%s %s\n' "$B" "yare-doctor why 1234" "$X" "who started process 1234"
-  printf '  %s%-22s%s %s\n' "$B" "yare-doctor share" "$X" "one line of counts to paste"
-  printf '  %s%-22s%s %s\n' "$B" "yare-doctor help all" "$X" "every option"
-  printf '\n'; tab_para "Read-only: nothing written, nothing stopped, no network unless you share a card. Something missed? Run yare-doctor capture and send the output."
+  help_row "left, right, 1 to 5" "switch tabs (or click one)"; help_row "?" "this help"; help_row "up, down, wheel" "scroll; g and G jump to the top and the end"
+  help_row "r" "refresh"; help_row "a" "refresh by itself every 5 seconds"; help_row "q" "quit"
+  section "COMMANDS"
+  help_row "yare-doctor week" "did your agents get in each other's way?"; help_row "yare-doctor today" "who was building when, one lane per agent"
+  help_row "yare-doctor watch" "do their builds collide with yours?"; help_row "yare-doctor worktrees" "which agent worktrees can go"
+  help_row "yare-doctor port 3000" "what holds a port"; help_row "yare-doctor why 1234" "who started a process"
+  help_row "yare-doctor help all" "everything else"
+  printf '\n'; tab_para "Read-only: nothing is written, stopped or sent."
 }
+help_row() { printf '  %s%-22s%s  %s\n' "$B" "$1" "$X" "$2"; }
+tab_week() { if [ -z "${WEEK_TXT:-}" ]; then WEEK_TXT=$(history_body 7); fi; printf '%s\n' "$WEEK_TXT"; }
+# TAB_TXT holds each tab as text. The week reads the agents' logs, so it is only filled in once you open it.
+tabs_put() { TAB_TXT[$1]=$(printf '%s\n' "$2" | sed '1{/^[[:space:]]*$/d;}'); TAB_N[$1]=$(printf '%s\n' "${TAB_TXT[$1]}" | wc -l | tr -d ' '); }
 tabs_render() {
-  local i fn
-  for i in 0 1 2 3 4 5 6 7; do
-    case $i in 0) fn=tab_overview ;; 1) fn=tab_sessions ;; 2) fn=tab_processes ;; 3) fn=tab_activity ;; 4) fn=tab_findings ;; 5) fn=tab_tree ;; 6) fn=tab_agents ;; *) fn=tab_help ;; esac
-    TAB_TXT[$i]=$($fn | sed '1{/^[[:space:]]*$/d;}')
-    TAB_N[$i]=$(printf '%s\n' "${TAB_TXT[$i]}" | wc -l | tr -d ' ')
-  done
-  local n1 n2
-  n1=$(printf '%s' "$NOTES" | awk -F'\t' '$1 == 1' | wc -l | tr -d ' '); n2=$(printf '%s' "$NOTES" | awk -F'\t' '$1 == 2' | wc -l | tr -d ' ')
-  TAB_BADGE[1]=""; (( SESS_N > 0 )) && TAB_BADGE[1]=" $SESS_N"
-  TAB_BADGE[4]=""; TAB_BCOL[4]=""
-  if (( n1 > 0 )); then TAB_BADGE[4]=" $n1"; TAB_BCOL[4]=$'\033[31;1m'; elif (( n2 > 0 )); then TAB_BADGE[4]=" $n2"; TAB_BCOL[4]=$'\033[33;1m'; fi
+  tabs_put 0 "$(tab_now)"; tabs_put 1 "$(tab_agents)"; tabs_put 2 "$(tab_processes)"; tabs_put 4 "$(tab_cleanup)"; tabs_put 5 "$(tab_help)"
+  if [ -n "${WEEK_TXT:-}" ]; then tabs_put 3 "$WEEK_TXT"; else tabs_put 3 "  Reading the logs of the last 7 days..."; fi
+}
+tabs_week() {
+  if (( TAB_CUR == 3 )) && [ -z "${WEEK_TXT:-}" ]; then tabs_draw; WEEK_TXT=$(history_body 7); tabs_put 3 "$WEEK_TXT"; fi
 }
 tabs_draw() {
-  local out i x vis h total maxs lines shown n hint auto_t row=4 left right gap hc act inact foot
+  local out i x vis h total maxs lines shown n hint auto_t row=4 left right gap foot
   h=$((TROWS - 4))
   total=${TAB_N[$TAB_CUR]}; maxs=$((total - h)); (( maxs < 0 )) && maxs=0
   (( TAB_SCROLL > maxs )) && TAB_SCROLL=$maxs; (( TAB_SCROLL < 0 )) && TAB_SCROLL=0
-  local tc=(81 141 213 215 203 114 75 186) tf=(36 35 35 33 31 32 34 33)
-  if (( P256 )); then foot=$'\033[38;5;245m'; else foot=$'\033[2m'; fi
-  case ${HGRADE:-A} in A|B) hc=$'\033[1;32m' ;; C) hc=$'\033[1;33m' ;; *) hc=$'\033[1;31m' ;; esac
+  foot=$D
   # every row is placed by its row number and line wrapping is off, so nothing can push the title and the tab bar off the screen
-  left="  yare-doctor ${VERSION}"; right="health ${HSCORE:-100}/100 ${HGRADE:-A}  "
+  left="  yare-doctor"; right="$(machine_line)  "; if (( ${#right} > TCOLS - 20 )); then right=""; fi
   gap=$(( TCOLS - ${#left} - ${#right} )); (( gap < 1 )) && gap=1
-  out=$'\033[1;1H'"  ${TAB_BRAND:-${B}yare-doctor${X}} ${D}${VERSION}${X}$(printf '%*s' "$gap" '')${D}health${X} ${hc}${HSCORE:-100}/100 ${HGRADE:-A}${X}  "$'\033[K'
-  out="$out"$'\033[2;1H  '; x=3
-  for i in 0 1 2 3 4 5 6 7; do
-    vis=" ${TAB_NAMES[$i]}${TAB_BADGE[$i]:-} "
+  out=$'\033[1;1H'"  ${B}yare-doctor${X}$(printf '%*s' "$gap" '')${D}${right}${X}"$'\033[K'
+  out="$out"$'\033[2;1H '; x=2
+  for i in 0 1 2 3 4; do
+    vis=" ${TAB_NAMES[$i]} "
     TAB_X0[$i]=$x; TAB_X1[$i]=$((x + ${#vis} - 1))
-    if (( P256 )); then act=$'\033[1;38;5;16;48;5;'"${tc[$i]}m"; inact=$'\033[38;5;'"${tc[$i]}m"; else act=$'\033[1;30;4'"${tf[$i]: -1}m"; inact=$'\033['"${tf[$i]}m"; fi
-    if (( i == TAB_CUR )); then out="$out$act$vis"$'\033[0m'
-    elif [ -n "${TAB_BCOL[$i]:-}" ]; then out="$out${TAB_BCOL[$i]}$vis"$'\033[0m'
-    else out="$out$inact$vis"$'\033[0m'; fi
-    x=$((x + ${#vis}))
+    if (( i == TAB_CUR )); then out="$out$B"$'\033[7m'"$vis"$'\033[0m'; else out="$out$D$vis$X"; fi
+    x=$((x + ${#vis} + 1)); out="$out "
   done
-  out="$out"$'\033[K\033[3;1H'"$(rule)"$'\033[K'
+  out="$out"$'\033[K\033[3;1H\033[K'
   lines=$(printf '%s\n' "${TAB_TXT[$TAB_CUR]}" | sed -n "$((TAB_SCROLL + 1)),$((TAB_SCROLL + h))p")
   shown=0
   while IFS= read -r line; do out="$out"$'\033['"$row"';1H'"$line"$'\033[K'; row=$((row + 1)); shown=$((shown + 1)); done <<< "$lines"
   while (( shown < h )); do out="$out"$'\033['"$row"$';1H\033[K'; row=$((row + 1)); shown=$((shown + 1)); done
-  if (( TAB_AUTO )); then auto_t="auto-refresh on"; else auto_t="r refresh"; fi
-  if [ "$FULL" = "█" ]; then hint="  ←/→ tabs   ↑/↓ scroll   $auto_t   q quit"; else hint="  Left/Right: tabs   Up/Down: scroll   $auto_t   q: quit"; fi
-  n=""; (( total > h )) && n="   $((TAB_SCROLL + 1))-$((TAB_SCROLL + h > total ? total : TAB_SCROLL + h)) of $total"
-  out="$out"$'\033['"$TROWS"';1H'"$foot$hint$n   ${TAB_STAMP:+$TAB_STAMP}${TAB_STATUS:+  $TAB_STATUS}"$'\033[0m\033[K'
+  if (( TAB_AUTO )); then auto_t="refreshing every 5 s"; else auto_t="r refresh"; fi
+  if [ "$DOT" = "●" ]; then hint="  ←/→ tabs  ↑/↓ scroll  $auto_t  ? help  q quit"; else hint="  arrows: tabs, scroll  $auto_t  ?: help  q: quit"; fi
+  n=""; (( total > h )) && n="  $((TAB_SCROLL + 1))-$((TAB_SCROLL + h > total ? total : TAB_SCROLL + h)) of $total"
+  out="$out"$'\033['"$TROWS"';1H'"$foot$hint$n  ${TAB_STATUS:-${TAB_STAMP:+updated $TAB_STAMP}}"$'\033[0m\033[K'
   printf '%s' "$out"
 }
 tabs_size() {
@@ -2764,8 +3337,8 @@ tabs_size() {
 }
 tabs_refresh() {
   TAB_STATUS="refreshing..."; tabs_draw
-  prepare; tabs_render
-  TAB_STATUS=""; TAB_STAMP=$(date +%H:%M:%S); TAB_LAST=$(date +%s)
+  prepare; if (( ! TAB_AUTO )); then WEEK_TXT=""; fi; tabs_render; tabs_week
+  TAB_STATUS=""; TAB_STAMP=$(date +%H:%M); TAB_LAST=$(date +%s)
 }
 tabs_key() { # reads one key; sets KEY (TIMEOUT, ESC, UP DOWN LEFT RIGHT PGUP PGDN HOME END BTAB TAB ENTER, MOUSE:<seq> or the character)
   local c c2 seq=""
@@ -2801,7 +3374,7 @@ tabs_mode() {
   fi
   local saved_stty dirty=1 mb mx my fin m now
   TAB_CUR=0; TAB_SCROLL=0; TAB_AUTO=0; TAB_STAMP=""; TAB_STATUS=""; TAB_LAST=$(date +%s); RESIZED=0
-  TAB_TXT=(); TAB_N=(); TAB_BADGE=(); TAB_BCOL=(); TAB_X0=(); TAB_X1=()
+  TAB_TXT=(); TAB_N=(); TAB_X0=(); TAB_X1=()
   WANT_TREE=1
   saved_stty=$(stty -g 2>/dev/null || true)
   tabs_cleanup() { printf '\033[?7h\033[?1006l\033[?1000l\033[?25h\033[?1049l'; [ -n "$saved_stty" ] && stty "$saved_stty" 2>/dev/null; return 0; }
@@ -2812,21 +3385,20 @@ tabs_mode() {
   printf '\033[?1049h\033[?25l\033[?7l\033[?1000h\033[?1006h\033[2J\033[H'
   TABMODE=1
   COLUMNS=$TCOLS; setup_ui
-  TAB_BRAND=$(uawk "$AWKLIB"'BEGIN { s = "yare-doctor"; n = split(BAN, a, " "); for (i = 1; i <= length(s); i++) printf "%s%s%s", c256(a[int((i - 1) * n / length(s)) + 1], 36), BLD, substr(s, i, 1); printf "%s", RST }')
   printf '\033[H  %sReading the process list...%s\033[J' "$D" "$X"
-  prepare; tabs_render; TAB_STAMP=$(date +%H:%M:%S); TAB_LAST=$(date +%s)
+  prepare; tabs_render; TAB_STAMP=$(date +%H:%M); TAB_LAST=$(date +%s)
   while true; do
     if (( RESIZED )); then RESIZED=0; tabs_size; COLUMNS=$TCOLS; setup_ui; tabs_render; printf '\033[2J'; dirty=1; fi
-    if (( dirty )); then tabs_draw; dirty=0; fi
+    if (( dirty )); then tabs_week; tabs_draw; dirty=0; fi
     tabs_key
     case $KEY in
       TIMEOUT) local osz="$TROWS $TCOLS"; tabs_size; if [ "$osz" != "$TROWS $TCOLS" ]; then RESIZED=1; fi
                now=$(date +%s); if (( TAB_AUTO )) && (( now - TAB_LAST >= 5 )); then tabs_refresh; dirty=1; fi ;;
       q|Q) break ;;
-      RIGHT|TAB|l) TAB_CUR=$(( (TAB_CUR + 1) % 8 )); TAB_SCROLL=0; dirty=1 ;;
-      LEFT|BTAB|h) TAB_CUR=$(( (TAB_CUR + 7) % 8 )); TAB_SCROLL=0; dirty=1 ;;
-      [1-8]) TAB_CUR=$((KEY - 1)); TAB_SCROLL=0; dirty=1 ;;
-      "?") TAB_CUR=7; TAB_SCROLL=0; dirty=1 ;;
+      RIGHT|TAB|l) TAB_CUR=$(( TAB_CUR == 5 ? 0 : (TAB_CUR + 1) % 5 )); TAB_SCROLL=0; dirty=1 ;;
+      LEFT|BTAB|h) TAB_CUR=$(( TAB_CUR == 5 ? 4 : (TAB_CUR + 4) % 5 )); TAB_SCROLL=0; dirty=1 ;;
+      [1-6]) TAB_CUR=$((KEY - 1)); TAB_SCROLL=0; dirty=1 ;;
+      "?") TAB_CUR=5; TAB_SCROLL=0; dirty=1 ;;
       DOWN|j|ENTER) TAB_SCROLL=$((TAB_SCROLL + 1)); dirty=1 ;;
       UP|k) TAB_SCROLL=$((TAB_SCROLL - 1)); dirty=1 ;;
       PGDN|" "|f) TAB_SCROLL=$((TAB_SCROLL + TROWS - 5)); dirty=1 ;;
@@ -2842,7 +3414,7 @@ tabs_mode() {
           64) TAB_SCROLL=$((TAB_SCROLL - 3)); dirty=1 ;;
           65) TAB_SCROLL=$((TAB_SCROLL + 3)); dirty=1 ;;
           0) if [ "$fin" = M ] && [ "${my:-0}" = 2 ]; then
-               for m in 0 1 2 3 4 5 6 7; do
+               for m in 0 1 2 3 4; do
                  if (( mx >= TAB_X0[m] && mx <= TAB_X1[m] )); then TAB_CUR=$m; TAB_SCROLL=0; dirty=1; fi
                done
              fi ;;
@@ -2854,7 +3426,7 @@ tabs_mode() {
 
 # ---- --completions bash|zsh ----
 completions_mode() {
-  local opts="watch live tree why cleanup share redact json sessions installed check plain tabs help --watch --live --why --oneline --check --card --awards --vibe --tree --cleanup --installed --sessions --notify --html --snippet --rules --prom --share --redact --json --selftest --checksum --no-color --color --version --help --limit-mem --limit-cpu --limit-sessions --completions --capture --from --md --ascii --light --slow --compare --zoo"
+  local opts="week today edits worktrees ping processes history disk port ports mcp watch live tree why cleanup share redact json sessions installed check plain tabs help --watch --live --why --oneline --check --card --awards --vibe --tree --cleanup --installed --sessions --notify --html --snippet --rules --prom --share --redact --json --selftest --checksum --no-color --color --version --help --limit-mem --limit-cpu --limit-sessions --completions --capture --from --md --ascii --light --slow --compare --zoo"
   case ${COMPL_SHELL:-} in
     bash) printf '_yare_doctor() { COMPREPLY=( $(compgen -W "%s" -- "${COMP_WORDS[COMP_CWORD]}") ); }\ncomplete -F _yare_doctor yare-doctor yare-doctor.sh\n' "$opts" ;;
     zsh) printf '#compdef yare-doctor yare-doctor.sh\n_arguments "*: :(%s)"\n' "$opts" ;;
@@ -2864,11 +3436,12 @@ completions_mode() {
 
 setup_ui
 run_mode() {
-  case $MODE in rules|completions|checksum) ;; *) if [ "$(uname -s)" != Darwin ]; then echo "yare-doctor reads macOS process and power information, so it only runs on a Mac." >&2; return 2; fi ;; esac
+  case $MODE in rules|completions|checksum) ;; *) if [ "$OS" = other ]; then echo "yare-doctor runs on macOS, Linux and Windows (in Git Bash). This is $(uname -s)." >&2; return 2; fi
+    if [ "$OS" = linux ] && ! ps -o pid= -p $$ >/dev/null 2>&1; then echo "yare-doctor needs the usual ps. On a small system, install the package called procps." >&2; return 2; fi ;; esac
   case $MODE in
     watch) watch_mode ;; selftest) selftest ;; live) live ;; why) why ;; checksum) checksum ;; oneline) oneline ;;
     check) check ;; card) card ;; awards) awards ;; vibe) vibe_mode ;; cleanup) cleanup_mode ;; rules) rules_mode ;;
-    prom) prom_mode ;; zoo) zoo_mode ;; slow) slow_mode ;; compare) compare_mode ;; capture) capture_mode ;; tree) tree_mode ;; completions) completions_mode ;; snippet) snippet_mode ;; tabs) tabs_mode ;; installed) installed_mode ;; sessions) sessions_mode ;; *) snapshot ;;
+    prom) prom_mode ;; zoo) zoo_mode ;; slow) slow_mode ;; compare) compare_mode ;; capture) capture_mode ;; tree) tree_mode ;; completions) completions_mode ;; snippet) snippet_mode ;; tabs) tabs_mode ;; installed) installed_mode ;; history) history_mode ;; today) today_mode ;; edits) edits_mode ;; worktrees) worktrees_mode ;; ping) ping_mode ;; processes) processes_mode ;; disk) disk_mode ;; port) port_mode ;; ports) ports_mode ;; mcp) mcp_mode ;; sessions) sessions_mode ;; *) snapshot ;;
   esac
 }
 if (( MD )) && (( ! JSON )); then echo '```'; run_mode; rc=$?; echo '```'; exit "$rc"; fi
