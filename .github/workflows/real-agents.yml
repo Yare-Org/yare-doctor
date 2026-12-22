@@ -1,17 +1,25 @@
 name: real-agents
-# Temporary: starts the real tools at their first screen on a throwaway Mac and checks that yare-doctor sees them.
+# Temporary: starts the published tools at their first screen on throwaway machines and checks that yare-doctor sees them.
 on:
   push:
     branches: [check-real-agents]
-permissions:
-  contents: read
+permissions: {}
 jobs:
   see-them:
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15]
+        part: [0, 1, 2, 3]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 12
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
-      - run: npm install -g @anthropic-ai/claude-code @openai/codex
-      - run: brew install --cask antigravity-cli
-        continue-on-error: true
-      - run: python3 .github/real_agents.py
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: python3 .github/real_agents.py ${{ matrix.part }}
