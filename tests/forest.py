@@ -1,5 +1,5 @@
 # Random process forests (agents nested in agents, helpers, orphans, shuffled pids) checked against an independent oracle.
-# Usage: python3 scripts/doctor-tests/forest.py [seed] [forests] [path to yare-doctor.sh]
+# Usage: python3 tests/forest.py [seed] [forests] [path to yare-doctor.sh]
 import random, subprocess, json, sys, tempfile, os
 S=sys.argv[3] if len(sys.argv)>3 else 'yare-doctor.sh'
 TMP=os.path.join(tempfile.mkdtemp(),'forest.txt')

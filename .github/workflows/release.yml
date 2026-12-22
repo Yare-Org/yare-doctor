@@ -7,17 +7,17 @@ permissions:
   contents: write
 jobs:
   release:
-    runs-on: macos-latest
+    runs-on: ubuntu-latest   # ci.yml tests on real Macs; nothing here needs one
     steps:
       - uses: actions/checkout@v4
       - name: the tag, the script and the changelog must agree
         run: |
           tag="${GITHUB_REF_NAME#v}"
-          ver=$(/bin/bash yare-doctor.sh --version | awk '{print $2}')
+          ver=$(bash yare-doctor.sh --version | awk '{print $2}')
           [ "$tag" = "$ver" ] || { echo "tag $tag but the script says $ver"; exit 1; }
           grep -q "^## $tag " CHANGELOG.md || { echo "CHANGELOG.md has no section for $tag"; exit 1; }
-      - name: self-test with the bash that ships with macOS
-        run: /bin/bash yare-doctor.sh --selftest --no-color
+      - name: self-test
+        run: bash yare-doctor.sh --selftest --no-color
       - name: build the release
         run: |
           tag="${GITHUB_REF_NAME#v}"
@@ -46,7 +46,7 @@ jobs:
           git clone -q "https://x-access-token:${TAP_TOKEN}@github.com/Yare-Org/homebrew-tap.git" tap
           cd tap
           f=Formula/yare-doctor.rb
-          sed -i '' -E \
+          sed -i -E \
             -e "s#^  url \".*\"#  url \"https://github.com/Yare-Org/yare-doctor/releases/download/${GITHUB_REF_NAME}/yare-doctor.sh\"#" \
             -e "s#^  sha256 \".*\"#  sha256 \"${SHA}\"#" \
             -e "s#yare-doctor [0-9][0-9.]*\"#yare-doctor ${tag}\"#" "$f"

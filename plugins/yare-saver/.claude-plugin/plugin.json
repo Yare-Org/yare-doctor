@@ -1,0 +1,43 @@
+{
+  "name": "yare-saver",
+  "displayName": "Yare Saver",
+  "version": "0.1.0",
+  "description": "Saves tokens and compute: shortens long output, does not repeat test runs on unchanged code (even across sessions), and shows where your tokens go.",
+  "author": { "name": "Yare", "url": "https://meetyare.dev/?ref=plugin" },
+  "homepage": "https://meetyare.dev/?ref=plugin",
+  "repository": "https://github.com/Yare-Org/yare-doctor",
+  "license": "MIT",
+  "keywords": ["tokens", "usage", "tests", "builds", "parallel agents"],
+  "userConfig": {
+    "shorten": {
+      "type": "boolean",
+      "title": "Shorten long output",
+      "description": "When a build, test or install passes, Claude gets the warnings and the ending. The full log stays on your disk for 7 days.",
+      "default": true
+    },
+    "skip_repeats": {
+      "type": "boolean",
+      "title": "Skip repeated tests",
+      "description": "Do not run the same tests, lint or type check again when they passed in the last 30 minutes, or failed in the last 10, and no file changed since. If another session is running them right now, wait up to a minute for its result.",
+      "default": true
+    },
+    "tidy": {
+      "type": "boolean",
+      "title": "Tidy other output",
+      "description": "For any other command: print JSON without its indentation, fold repeated lines, drop progress bars and colour codes, and cut lines over 2,000 characters.",
+      "default": true
+    },
+    "guard": {
+      "type": "boolean",
+      "title": "Guard big files",
+      "description": "Ask Claude to search lockfiles, minified files, source maps and data files over 100 KB instead of reading them whole.",
+      "default": true
+    },
+    "resume_hint": {
+      "type": "boolean",
+      "title": "Warn before an expensive resume",
+      "description": "When you resume a conversation of over 100,000 tokens that is no longer cached, say what the next message costs.",
+      "default": true
+    }
+  }
+}

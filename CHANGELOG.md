@@ -2,6 +2,33 @@
 
 Versions follow [semver](https://semver.org). The 0.x line means the output format and options can still change.
 
+## 0.4.0 (2026-12-22)
+
+Did your agents get in each other's way this week? And: Linux, Windows, and a Claude Code plugin.
+
+**New**
+
+- `yare-doctor week` (and `history DAYS`): how often builds and tests of different sessions ran at the same time, from the logs Claude Code and Codex already keep. `week share` prints a link that shows as a picture; it holds six counts and nothing is uploaded.
+- `today` (who was building when), `edits` (files two agents changed within an hour), `worktrees` (which agent worktrees are merged and can go), `ping` (tells you when Claude Code or Codex finishes), `port 3000`, `ports`, `mcp` and `disk`.
+- **Linux and WSL, and Windows in Git Bash**, from the same file.
+- **More than 70 agents** instead of 25: Antigravity (its command line tool and the app), Pi, Mistral Vibe, Rovo Dev, Amazon Q, Qoder, CodeBuddy, Letta Code, Forge, Command Code, gptme and many more, plus the adapters editors use to run Claude Code, Codex and Pi. Personal agents such as OpenClaw count when you have a chat open; their gateway is listed as a background service. The names are in one table at the top of the script, so adding one is a one-line change.
+- A program that speaks the Agent Client Protocol is pointed out when the doctor does not know it.
+- **yare-saver**, a Claude Code plugin that shortens long output, does not repeat test runs on unchanged code (even across sessions), and shows where your tokens go: `/plugin marketplace add Yare-Org/yare-doctor`, then `/plugin install yare-saver@yare`.
+
+**Changed**
+
+- The screen has five tabs instead of eight (Now, Agents, Processes, Week, Clean up) and says everything once. The plain report follows the same order.
+- `watch` answers first: did your builds collide, for how long and when. Ctrl-C keeps the result, and a 60 second watch no longer runs over.
+- CPU is a share of the whole machine everywhere.
+
+**Fixed**
+
+- On a Mac, agents written in Python (Aider, Hermes and others) were missed when they ran on python.org's or Homebrew's Python, which sits inside an app bundle.
+- The warning that two sessions are building in the same folder could never appear, and the number of builds per session was always 0.
+- Many everyday builds and tests were not recognised, such as `npm test`, `pnpm build`, `bun test`, `uv run pytest`, `docker build` and `dotnet test`.
+- `watch` could count your own builds as the agents'.
+- With `NO_COLOR`, most of the screen was drawn in reverse.
+
 ## 0.3.1 (2026-11-14)
 
 - Sharing a card works again. The site moved to meetyare.dev, and the old address now redirects; 0.3.0 didn't follow the redirect, so pressing `s` said the upload failed. The upload now goes to meetyare.dev and follows the site's redirects, over https only.
