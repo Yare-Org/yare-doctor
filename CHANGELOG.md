@@ -23,6 +23,7 @@ Did your agents get in each other's way this week? And: Linux, Windows, and a Cl
 
 **Fixed**
 
+- On a Mac, agents written in Python (Aider, Hermes and others) were missed when they ran on python.org's or Homebrew's Python, which sits inside an app bundle.
 - The warning that two sessions are building in the same folder could never appear, and the number of builds per session was always 0.
 - Many everyday builds and tests were not recognised, such as `npm test`, `pnpm build`, `bun test`, `uv run pytest`, `docker build` and `dotnet test`.
 - `watch` could count your own builds as the agents'.
