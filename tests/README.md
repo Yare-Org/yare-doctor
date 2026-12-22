@@ -9,6 +9,7 @@ Run from the repo root. Both need only python3 and the script; neither touches y
 | `python3 tests/forest.py 1 200 yare-doctor.sh` | Random process trees (agents inside agents, orphans, shuffled pids) compared with an independent calculation of which processes belong to which session |
 | `bash tests/live_e2e.sh yare-doctor.sh` | Real processes started under agent names: checks the live-only paths (folders, git branches, stale git lock, listening ports, same-folder collision, `--redact`). Stops everything it starts |
 | `python3 tests/saver_test.py` | The yare-saver plugin, driven the way Claude Code drives it (needs `perl` and `git`) |
+| `python3 tests/compare.py FOLDER` | Whole coding tasks in Claude Code, with and without the plugin, graded by checks Claude never sees. Uses your own Claude account: 30 sessions |
 
 `bash yare-doctor.sh --selftest` runs the fixed cases (real process lists recorded from 16 agents, hosts, formats, fuzzing, privacy).
 

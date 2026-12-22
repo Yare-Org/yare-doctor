@@ -1,6 +1,6 @@
 # Drives the yare-saver hook the way Claude Code does: JSON on stdin, JSON (or nothing) on stdout.
 # Usage: python3 tests/saver_test.py
-import json, os, pathlib, subprocess, sys, tempfile, threading, time
+import json, os, pathlib, random, subprocess, sys, tempfile, threading, time
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SAVER = ROOT / 'plugins/yare-saver/scripts/saver.pl'
@@ -57,7 +57,7 @@ git('init', '-q')
 (repo / '.gitignore').write_text('.env\nbuilt\n')
 git('add', '.')
 git('commit', '-qm', 'a')
-long = ''.join(f'  compiling module number {i} of the project\n' for i in range(400)) + 'warning: unused variable `x`\n' + 'more\n' * 30 + '\x1b[32mTests: 412 passed\x1b[0m\n'
+long = ''.join(f'   Compiling module-number-{i} v1.0.{i}\n' for i in range(400)) + 'warning: unused variable `x`\n' + 'more\n' * 30 + '\x1b[32mTests: 412 passed\x1b[0m\n'
 
 # shorten
 a = after('npm run build 2>&1', long)
@@ -68,21 +68,26 @@ check('it keeps the other fields Claude Code sent', s['noOutputExpected'] is Fal
 log = s['stdout'].split('All of it: ')[1].rstrip(']')
 check('the full log is on disk, unchanged, and only for the user', open(log, encoding='utf-8').read() == long and (os.name == 'nt' or os.stat(log).st_mode & 0o77 == 0))
 check('output on stderr is shortened too', 'updatedToolOutput' in (after('cargo build --release', '', long) or {}))
-uni = after('npm ci', 'über ✓ 日本\n' * 900 + 'done ✓\n')['updatedToolOutput']['stdout']
-check('other alphabets survive', uni.count('✓') > 5 and 'done ✓' in uni)
+uni = after('npm ci', 'über ✓ 日本\n' * 3 + '  ✓ prüft 日本\n' * 900 + 'done ✓\n')['updatedToolOutput']['stdout']
+check('other alphabets survive', uni.count('über ✓ 日本') == 3 and 'prüft' not in uni and 'done ✓' in uni)
 check('a progress bar counts as its last state', 'done' in after('npm install', ''.join(f'\rstep {i}' for i in range(900)) + '\rdone\n' + 'x\n' * 15 + 'y' * 200)['updatedToolOutput']['stdout'])
-w = after('npm run build', ''.join(f'warning: thing{chr(97 + i % 26)}{chr(97 + i // 26)} is old\n' for i in range(300)) + 'end\n' * 25)['updatedToolOutput']['stdout']
-check('many warnings are counted, not listed', 'and 275 more lines like these' in w, w[-300:])
-for c in ['npm test | tail -5', 'npm run build; echo hi', 'npm run build || true', 'npm run dev', 'yarn deploy', 'make deploy', 'make help', 'next dev', 'vite', 'turbo dev', 'cat build.log', 'git log', 'npm run build -- --verbose', 'pytest -v',
-          'cargo test --list', 'npm test > out.txt', 'npm run build && cat out.txt', 'npm run build &', 'echo $(npm test)', 'cat <<X\nnpm test\nX', 'npm run tests-and-deploy', 'terraform apply', 'psql -c "select 1 from test"']:
+warns = [f'warning: thing{i} is old' for i in range(300)]
+w = after('npm run build', '\n'.join(warns) + '\n' + long)['updatedToolOutput']['stdout'].split('\n')
+check('every warning stays, however many', all(x in w for x in warns))
+unknown = ''.join(f'step {i} of a tool nobody knows\n' for i in range(400))
+check('output it does not recognise stays whole', after('npm run build', unknown) is None)
+for c in ['npm test | grep Compiling', 'npm test | tail -f', 'npm test | tee x', 'pytest -s',  'npm run dev', 'yarn deploy', 'make deploy', 'make help', 'next dev', 'vite', 'turbo dev', 'cat build.log', 'git log', 'npm run build -- --verbose', 'pytest -v',
+          'cargo test --list', 'npm test > out.txt', 'npm run build &', 'echo $(npm test)', 'cat <<X\nnpm test\nX', 'npm run tests-and-deploy', 'terraform apply', 'psql -c "select 1 from test"']:
     check(f'left alone: {c!r}', after(c, long) is None)
+for c in ['npm test | tail -300', 'npm run build 2>&1 | head -500', 'npm test; echo "exit: $?"', 'cargo test 2>&1 | tail -400; echo $?']:
+    check(f'shortened: {c!r}', after(c, long) is not None)
 check('short output is left alone', after('npm run build', 'ok\n' * 20) is None)
 check('an interrupted run is left alone', after('npm run build', long, extra={'interrupted': True}) is None)
 check('a background run is left alone', after('npm run build', long, extra={'backgroundTaskId': 'b1'}) is None)
 check('shortening can be turned off', after('npm run build', long, CLAUDE_PLUGIN_OPTION_SHORTEN='false') is None)
 
 # very long output: Claude Code sends the beginning and the name of a file
-full = ''.join(f'  ok {i} a test with a rather long name number {i}\n' for i in range(1500)) + 'Tests: 1500 passed ✓\n'
+full = ''.join(f'ok {i} - a test with a rather long name number {i}\n' for i in range(1500)) + 'Tests: 1500 passed ✓\n'
 (tmp / 'full.txt').write_text(full, encoding='utf-8', newline='')
 cut = {'persistedOutputPath': str(tmp / 'full.txt'), 'persistedOutputSize': len(full)}
 u = after('npm run build', full[:30000], extra=cut)['updatedToolOutput']
@@ -107,6 +112,7 @@ check('a new file means a new run', run(T))
 check('a changed .env means a new run, although git ignores it', run(T))
 (repo / 'app/.env').write_text('A=1')
 check('so does one in the folder the command goes to', run(T))
+run(T)
 git('add', '.')
 git('commit', '-qm', 'b')
 check('a new commit means a new run', run(T))
@@ -116,9 +122,9 @@ after('pytest -q', 'ok', session='c')
 check('a file that changed during the run: the pass does not count', run('pytest -q', session='c'))
 before('cargo test', session='c')
 check('a failed run is never remembered (no "after" call comes)', before('cargo test', session='c') is None)
-for c in ['npm test -- --watch', 'jest -u', 'npm run lint -- --fix', 'npm run test:e2e', 'npm run build', 'npm install', 'prettier --write .', 'npm test && npm run deploy', 'npm test | tee x', 'pytest --cov', 'npm run test:integration', 'ls', 'make install']:
+for c in ['npm test -- --watch', 'jest -u', 'npm run lint -- --fix', 'npm run test:e2e', 'npm run build', 'npm install', 'prettier --write .', 'npm test && npm run deploy', 'npm test | tee x', 'pytest ../other', 'pytest /tmp/x', 'jest --config=/etc/x', 'pytest --cov', 'npm run test:integration', 'ls', 'make install']:
     check(f'always runs: {c!r}', run(c) and run(c))
-for c in ['npm test', 'bun run typecheck', 'npx tsc -p . --noEmit', 'python3 -m pytest tests -q', 'go vet ./... && go test ./...', 'swift test --filter A', 'make check', 'ruff check .', 'bundle exec rspec', './gradlew test']:
+for c in ['npm test', 'bun run typecheck', 'npx tsc -p . --noEmit', 'python3 -m pytest tests -q', 'go vet ./... && go test ./...', 'swift test --filter A', 'make check', 'ruff check .', 'bundle exec rspec', './gradlew test', 'npm test 2>&1 | tail -20', 'npm test | grep -E "fail|pass" | head -5', 'pytest -q; echo "exit $?"']:
     check(f'can be skipped: {c!r}', run(c, session='d') and not run(c, session='d'))
 for f in data.glob('passed/*'):
     p = f.read_text().split('\n')
@@ -140,16 +146,14 @@ check('a part of it is fine', before(str(lock), tool='Read', session='g', extra=
 check('small or ordinary files are fine', before(str(repo / 'small.min.js'), tool='Read') is None and before(str(repo / 'big.js'), tool='Read') is None)
 check('the guard can be turned off', before(str(lock), tool='Read', session='h', CLAUDE_PLUGIN_OPTION_GUARD='false') is None)
 
-s = raw('start', '{}')
-check('the session starts with one short line', s['hookEventName'] == 'SessionStart' and '"| tail"' in s['additionalContext'] and len(s['additionalContext']) < 300, s)
-check('... or none when everything is off', raw('start', '{}', CLAUDE_PLUGIN_OPTION_SHORTEN='false', CLAUDE_PLUGIN_OPTION_SKIP_REPEATS='false') is None)
+check('it adds nothing to a session', raw('start', '{}') is None)
 
 # a test that passed can have any name
 names = ''.join(f'  \u2714 should handle error number {i}\n' for i in range(300)) + '  errors when closing\n(node:1) Warning: Closing a file descriptor\n  \u2714 warns about old options\n' + 'x\n' * 25 + '300 passing\n'
 before('npm test')
 b = after('npm test', names)
 t_ = b and b['updatedToolOutput']['stdout']
-check('names of passing tests are not mistaken for errors', t_ and 'should handle' not in t_ and 'errors when' not in t_ and 'Warning: Closing' in t_ and 'warns about' not in t_ and '300 passing' in t_, t_)
+check('names of passing tests are not mistaken for errors', t_ and 'should handle' not in t_ and '  errors when closing\n' in t_ and 'Warning: Closing' in t_ and 'warns about' not in t_ and '300 passing' in t_, t_)
 
 # failed runs: not repeated on the same code either
 def fail(command, error='Exit code 1\n2 tests failed: cart total', session='a', extra=None, **env):
@@ -159,14 +163,14 @@ def fail(command, error='Exit code 1\n2 tests failed: cart total', session='a', 
 check('a first run goes through', before('npm run lint') is None)
 check('a failure says nothing itself', fail('npm run lint') is None)
 b = before('npm run lint')
-check('the same failure is not run again', b and 'already failed' in b['permissionDecisionReason'] and 'cart total' in b['permissionDecisionReason'], b)
+check('the same failure is not run again', b and 'Exit code 1' in b['permissionDecisionReason'] and 'cart total' in b['permissionDecisionReason'], b)
 check('asking twice runs it', before('npm run lint') is None)
 fail('npm run lint')
 (repo / 'a.txt').write_text('fixed')
 check('a change runs it again', before('npm run lint') is None)
 after('npm run lint', 'ok\n')
 b = before('npm run lint')
-check('a pass replaces the failure', b and 'already passed' in b['permissionDecisionReason'], b)
+check('a pass replaces the failure', b and 'Exit code 0' in b['permissionDecisionReason'], b)
 for bad in ('Command timed out after 2m', 'Exit code 127\nnot found', 'Exit code 137\nKilled', 'Exit code 1\nconnect ECONNREFUSED 127.0.0.1:5432', 'Exit code 1\nTest timed out in 5000ms'):
     c = f'npm run test:u{len(bad)}'
     before(c); fail(c, bad)
@@ -194,7 +198,7 @@ got, took = in_flight('npm run test:both', 'after')
 check('a second session gets the result of the first', got and 'another Claude session ran' in got['permissionDecisionReason'] and 'all good' in got['permissionDecisionReason'], got)
 check('it waits only as long as needed', .7 < took < 4, took)
 got, took = in_flight('npm run test:bad', 'failed')
-check('also when it fails', got and 'already failed' in got['permissionDecisionReason'], got)
+check('also when it fails', got and 'Exit code 1' in got['permissionDecisionReason'], got)
 before('npm run test:gone', session='a')
 t0 = time.time()
 check('a run that never ends does not hold anyone', before('npm run test:gone', session='b', YARE_SAVER_WAIT='1') is None and time.time() - t0 < 5)
@@ -212,6 +216,7 @@ def tidied(command, out, **env):
 rows = json.dumps([{'id': i, 'name': f'a "quoted"  name\\n {i}', 'big': 12345678901234567890} for i in range(200)], indent=2)
 short = tidied('gh api repos/x/y', rows)
 check('JSON loses its indentation and nothing else', short and json.loads(short) == json.loads(rows) and len(short) < .8 * len(rows))
+check('a file is shown to the letter', tidied('cat notes.txt', 'same line\n' * 900) is None and tidied('git diff', 'x' * 9000) is None and tidied('sed -n 1,900p a', 'same line\n' * 900) is None)
 check('JSON of a file keeps its shape', tidied('cat data.json', rows) is None)
 check('so does JSON at the end of a chain', tidied('cd app && cat data.json', rows) is None)
 rep = 'start\n' + 'waiting for the server\n' * 300 + 'end\n'
@@ -223,6 +228,8 @@ line = 'head ' + 'z' * 9000 + ' tail\nnext\n'
 short = tidied('curl -s https://example.com', line)
 cutlog = short and short.split('All of it: ')[1].rstrip(']')
 check('long lines are cut, and kept on disk', short and len(short) < 1600 and 'next' in short and pathlib.Path(cutlog).read_text() == line, short)
+short = tidied('grep -n "needle" dist/app.js', '1:' + 'z' * 9000 + 'needle' + 'y' * 9000 + '\n')
+check('a search shows the part of a long line that it hit', short and 'zneedley' in short and len(short) < 1700, short)
 check('progress bars and colours go', tidied('./get.sh', ''.join(f'\r{i}%' for i in range(2000)) + '\rdone\n\x1b[32mok\x1b[0m\n') == '\rdone\nok\n'.replace('\r', ''))
 check('ordinary output is left alone', tidied('git log', ''.join(f'commit {i} did something\n' for i in range(400))) is None)
 check('short output is left alone', tidied('./poll.sh', 'x\n' * 100) is None)
@@ -243,15 +250,31 @@ check('cat into something else is fine', before('cat events.csv | wc -l') is Non
 # start: the warning before a big resume is for the person
 def start(**f):
     r = subprocess.run(['perl', SAVER, 'start'], input=json.dumps({'hook_event_name': 'SessionStart', **f}), capture_output=True, encoding='utf-8', env={**os.environ, 'CLAUDE_PLUGIN_DATA': str(data)})
-    return json.loads(r.stdout)
+    return json.loads(r.stdout or '{}')
 
 
 old = {'source': 'resume', 'context_tokens': 182000, 'prompt_cache_likely_expired': True, 'estimated_cache_write_usd': 1.137}
 s = start(**old)
 check('a big cold resume is announced with its price', '182k tokens' in s.get('systemMessage', '') and '$1.14' in s['systemMessage'], s)
-check('Claude still gets its two lines', 'additionalContext' in s['hookSpecificOutput'])
+check('Claude is told nothing', 'hookSpecificOutput' not in s)
 for k, v in (('source', 'startup'), ('context_tokens', 20000), ('prompt_cache_likely_expired', False)):
     check(f'no warning with {k}={v}', 'systemMessage' not in start(**{**old, k: v}))
+
+# a long conversation: once at each step, and only for the person
+def says(tokens, session='long', **env):
+    f = tmp / 'talk.jsonl'
+    u = lambda k: json.dumps({'type': 'assistant', 'message': {'usage': {'input_tokens': 3, 'cache_creation_input_tokens': 1000, 'cache_read_input_tokens': k - 1003, 'output_tokens': 9, 'iterations': [{'input_tokens': 1}]}}}, separators=(',', ':'))
+    f.write_text(u(5000) + '\n' + '{"type":"user","text":"' + 'x' * 300000 + '"}\n' + u(tokens) + '\n{"type":"user"}\n')
+    r = subprocess.run(['perl', SAVER, 'prompt'], input=json.dumps({'session_id': session, 'prompt': 'go on', 'transcript_path': str(f)}), capture_output=True, encoding='utf-8', env={**os.environ, 'CLAUDE_PLUGIN_DATA': str(data), **env})
+    return json.loads(r.stdout or '{}')
+
+
+check('a short conversation: nothing', says(90000) == {})
+s = says(160000)
+check('a long one: said once, to you only', '160k tokens' in s.get('systemMessage', '') and list(s) == ['systemMessage'] and says(170000) == {}, s)
+check('... again at the next step', '310k' in says(310000).get('systemMessage', '') and says(320000) == {})
+check('... and after /compact it starts over', says(40000) == {} and '155k' in says(155000).get('systemMessage', ''))
+check('it can be turned off', says(700000, session='off', CLAUDE_PLUGIN_OPTION_RESUME_HINT='false') == {})
 
 # usage: from Claude Code's own logs
 logs = tmp / 'config/projects/p'
@@ -268,12 +291,93 @@ check('usage adds up what each tool returned, once', '| Bash | 10k | 76% | 1 |' 
 check('usage names the biggest result', '10k tokens: Bash' in u.stdout and '/clear' in u.stdout, u.stdout)
 check('usage with no logs', 'No Claude Code sessions' in usage(d='nothing').stdout)
 
+# quality: nothing it leaves out is anything but noise
+r = random.Random(7)
+base = [f'    ✓ handles case {i} (3ms)' for i in range(60)] + ['PASS src/cart.test.js', 'ok  \tpkg/a\t0.31s', 'test a::b ... ok', 'tests/a.py .....  [ 40%]', '=== RUN   TestA', '--- PASS: TestA (0.00s)', '[INFO] Downloading from central: x', '> Task :compileJava UP-TO-DATE', '#7 CACHED', '[ 12%] Building CXX object a.o']
+says = ['total = 41.7', '{ id: 3 }', 'undefined', 'x', 'null', 'OK', 'done', 'Error: bad state', '✕ adds two numbers', '× adds', 'not ok 3 - adds', '1 failing', 'test a::b ... FAILED', '--- FAIL: TestX (0.0s)', 'FAIL src/a.test.js', 'tests/a.py ..F. [ 10%]', '✓ adds (4200ms)', 'ok 4 - later # SKIP', '✓ src/a.test.ts (5 tests | 1 skipped)',
+        '[ERROR] cannot find symbol', '[INFO] Tests run: 4, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 1 s', '#9 0.41 hello from RUN', 'ok but odd', '> Task :test FAILED', '(node:1) Warning: old']
+lost = []
+for _ in range(60):
+    lines, put = [r.choice(base) for _ in range(150)], []
+    for _i in range(10):
+        put.append(' ' * r.choice([0, 0, 2, 4, 6]) + r.choice(says))
+        lines.insert(r.randrange(len(lines)), put[-1])
+    # the names of groups are listed on one line, so look for the words
+    got = after('npm test', '\n'.join(lines))['updatedToolOutput']['stdout']
+    lost += [p for p in put if p.strip() not in got]
+check('a print, a failure or an unknown line always survives', not lost, lost[:5])
+two = after('npm test', '\n'.join(['  cart'] + ['    ✓ adds'] * 200 + ['  user', '    ✕ logs in'] + ['    ✓ logs out'] * 200))['updatedToolOutput']['stdout']
+check('a group with a failure keeps its name above it', '  user\n    ✕ logs in' in two and 'All passed in: cart' in two, two)
+
+# several things in one command, the way Claude often does it
+shown = '# Notes\n\n  ✓ keep this\n  ✓ and this\n  ---\n...\n    x: 1\n\n'
+for c in ['cat NOTES.md && npm test 2>&1', 'git status --short; ls; npm test', 'sed -i s/a/b/ x.js && npm test 2>&1 | tail -300', 'cat NOTES.md\nCI=1 npm run build', 'npm test || true']:
+    got = after(c, shown + long + 'after\n')
+    got = got and got['updatedToolOutput']['stdout']
+    check(f'the test part is shortened: {c!r}', got and got.startswith(shown.rstrip('\n')) and 'after' in got and 'warning: unused' in got and len(got) < 2000, got and got[:300])
+for c in ['cat NOTES.md && npm test | grep -v x', 'out=$(npm test 2>&1); echo "$out"', 'npm test > log.txt; cat log.txt', 'echo "npm test"; cat NOTES.md', 'cat NOTES.md && pytest -v', 'ls && npm test | wc -l', 'git commit -m "x; npm test"; cat NOTES.md']:
+    check(f'left alone: {c!r}', after(c, shown + long) is None)
+
+# quality: a result counts only while nothing could have changed it
+def used(command='npm run test:q', session='q'):
+    """Is the known result used? Leaves everything as it was."""
+    b = before(command, session=session)
+    if b:
+        before(command, session=session)      # the second try, so the next question starts fresh
+    return b is not None
+
+
+def prompt(text, session='q'):
+    return raw('prompt', json.dumps({'session_id': session, 'prompt': text}))
+
+
+def ran(session='q', ok=True):
+    (repo / 'a.txt').write_text(f'{n}')          # a new state of the code, so this really runs
+    before('npm run test:q', session=session)
+    after('npm run test:q', 'fine\n', session=session) if ok else fail('npm run test:q', session=session)
+
+
+fresh = lambda: [f.unlink() for f in data.glob('trust/*')]
+for what in ['npm run build', 'docker compose up -d', 'node seed.js', 'rm -rf dist', 'psql -c "delete from x"', 'echo 1 > built/x', 'ls && ./gen.sh', 'find . -name x -delete', "sed -i '' s/a/b/ built/x", 'python3 -c "open(1)"']:
+    fresh(); ran(); before(what, session='z')
+    check(f'after this the tests run again: {what!r}', not used())
+for what in ['ls -la', 'git status && git diff | head -50', 'cat a.txt 2>/dev/null', 'rg "a > b" src | wc -l', 'npm run lint', 'sed -n 1,20p a.txt', 'cd app && grep -rn x .']:
+    fresh(); ran(); before(what, session='z')
+    check(f'this changes nothing: {what!r}', used())
+for tool in ['Edit', 'Write', 'mcp__db__migrate', 'NotebookEdit']:
+    fresh(); ran()
+    raw('before', json.dumps({'session_id': 'q', 'cwd': str(repo), 'tool_name': tool, 'tool_use_id': 'e', 'tool_input': {}}))
+    check(f'after {tool} the tests run again', not used())
+fresh(); ran(); time.sleep(1.1); prompt('ok, now run the tests again please')
+check('when you ask for the tests, they run', not used())
+fresh(); ran(); time.sleep(1.1); prompt('looks good, now write the readme')
+check('when you talk about something else, a pass still counts', used())
+fresh(); time.sleep(1.1); ran(ok=False)
+check('a failure counts within the same turn', used())
+ran(ok=False); time.sleep(1.1); prompt('I started the database')
+check('... but not after you wrote something', not used())
+check('nothing you write is kept', 'database' not in ''.join(f.read_text(errors='replace') for f in data.rglob('*') if f.is_file() and 'logs' not in f.parts))
+other = tmp / 'OTHER~1'; other.mkdir(); subprocess.run(['git', 'init', '-q', other], check=True); (other / 'b.txt').write_text('1')
+subprocess.run(['git', '-C', other, '-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'x', '--allow-empty'], check=True)
+there = f'cd {other.as_posix()} && npm run test:q'
+before(there, session='q'); after(there, 'fine\n', session='q')
+check('tests in another repository are known too', used(there))
+(other / 'b.txt').write_text('22')
+check('... and a change there counts', not used(there))
+fresh()
+for _ in range(3):
+    ran(); before('npm run test:q', session='q'); before('npm run test:q', session='q')
+ran()
+check('it stops skipping where Claude keeps running them anyway', not used())
+fresh()
+
 # report, and rubbish
+before('npm run test:z'); after('npm run test:z', 'fine'); before('npm run test:z'); before('npm run test:z')
 before(log, tool='Read')
 rep = subprocess.run(['perl', SAVER, 'report'], capture_output=True, encoding='utf-8', env={**os.environ, 'CLAUDE_PLUGIN_DATA': str(data)}).stdout
 rows = [r.split('\t') for r in (data / 'saved.tsv').read_text().splitlines()]
-want = sum(int(r[2]) for r in rows if r[1] in ('short', 'skip', 'again', 'tidy')) - len(long)
-check('the report adds up', f'about {want // 4:,} tokens' in rep and '1 log was read in full' in rep, rep)
+want = sum(int(r[2]) for r in rows if r[1] in ('short', 'skip', 'again', 'tidy')) - sum(int(r[2]) for r in rows if r[1] in ('undo', 'reread'))
+check('the report adds up', f'about {want // 4:,} tokens' in rep and '1 full log was read after all' in rep and 'run anyway (taken off the total)' in rep and 'an extra step each time' in rep, rep)
 check('an empty report says so', 'nothing saved yet' in subprocess.run(['perl', SAVER, 'report', '30'], capture_output=True, encoding='utf-8', env={**os.environ, 'CLAUDE_PLUGIN_DATA': str(tmp / 'none')}).stdout)
 for junk in ['', '{', '[]', 'null', '"test"', '{"tool_name":"Bash","tool_input":"npm test"}', '{"tool_name":"Bash","tool_input":{"command":["npm test"]},"tool_response":[]}', '{"tool_name":"Read","tool_input":{"file_path":"/no/yarn.lock"}}']:
     check(f'rubbish is ignored: {junk!r}', raw('before', junk) is None and raw('after', junk) is None)
@@ -284,5 +388,10 @@ for _ in range(20):
     before('ls -la')
 ms = (time.time() - t0) * 50
 check('an ordinary command costs little time', ms < 60, f'{ms:.0f} ms')
-print(f'{count - fails} of {count} checks passed; an ordinary command costs {ms:.0f} ms' + (f'; {fails} FAILED' if fails else ''))
+t0 = time.time()
+for _ in range(20):
+    before('node x.js')
+ms2 = (time.time() - t0) * 50
+check('... and so does one that can change things', ms2 < 120, f'{ms2:.0f} ms')
+print(f'{count - fails} of {count} checks passed; an ordinary command costs {ms:.0f} ms, one that can change things {ms2:.0f} ms' + (f'; {fails} FAILED' if fails else ''))
 sys.exit(1 if fails else 0)

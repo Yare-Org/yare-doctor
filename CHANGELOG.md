@@ -2,6 +2,18 @@
 
 Versions follow [semver](https://semver.org). The 0.x line means the output format and options can still change.
 
+## yare-saver 0.2.0 (2026-12-22)
+
+The Claude Code plugin has its own version. `/plugin update yare-saver` gets this one.
+
+- **It leaves out only what it knows:** passing tests and progress lines. Every other line stays, including prints and failures in a run that ended without an error code. Before, it kept what looked like a warning and dropped the rest.
+- **It drops an old test result in more cases:** after an edit, a build, a script, an MCP call, or when you ask for the tests. Before, tests could be held back after a build into a folder git ignores.
+- It works on several things in one command, such as `cat package.json && npm test`, and with `| tail`.
+- It no longer gives Claude any instructions, and turns itself off where Claude keeps going around it.
+- It tells you once when a conversation passes 150,000, 300,000 or 600,000 tokens.
+- `/yare-saver:saved` takes off what Claude ran or read after all.
+- `tests/compare.py` compares whole tasks with and without the plugin. Ours: 15 of 15 right both ways, 3% cheaper in total, about a quarter cheaper in the 3 where it had something to do.
+
 ## 0.4.0 (2026-12-22)
 
 Did your agents get in each other's way this week? And: Linux, Windows, and a Claude Code plugin.
