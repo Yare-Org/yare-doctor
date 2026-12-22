@@ -1,12 +1,17 @@
 #!/usr/bin/env perl
 # Yare Saver: the hook behind the plugin. It reads what Claude Code sends on stdin and answers with JSON.
 #
-#   saver.pl start         SessionStart: two lines that tell Claude how to run builds and tests; warns you before you resume a big session
-#   saver.pl before        PreToolUse for Bash and Read: skips a repeated test run, shares one that is running, guards big files
-#   saver.pl after         PostToolUse for Bash: shortens the output of a build, test or install that passed, tidies the rest
+#   saver.pl start         SessionStart: warns you before you resume a big session. Claude is told nothing
+#   saver.pl prompt        UserPromptSubmit: remembers when you last wrote, and tells you when the conversation has become long
+#   saver.pl before        PreToolUse: skips a repeated test run, shares one that is running, guards big files, notices changes
+#   saver.pl after         PostToolUse for Bash: takes passing tests and progress lines out of build and test output, tidies the rest
 #   saver.pl failed        PostToolUseFailure for Bash: remembers that the tests failed on this code
 #   saver.pl report DAYS   what it saved, as text
 #   saver.pl usage DAYS    where the tokens went, from Claude Code's own logs, as text
+#
+# Two rules keep Claude's work as good as without it:
+#   1. A line is left out only if it is known to be noise (see noise). A line nobody has seen before always stays.
+#   2. A result is used again only if nothing happened since that could change it. In doubt, the tests run.
 #
 # It never approves a command, never changes one, and makes no network calls. If anything goes wrong it stays silent and
 # Claude Code carries on as if the plugin were not there. It writes only to its own data folder.
@@ -44,16 +49,24 @@ my $BUILD = qr/^(?:
   | (?:mvn|\.\/mvnw|gradle|\.\/gradlew)\ (?:build|package|install|assemble) | make(?:\ (?:all|build|install)|(?=\ -|$)) | cmake\ --build | pod\ install
 )(?=\s|$)/x;
 # somebody who asks for detail gets detail
-my $DETAIL  = qr/(?:^|\s)(?:-v{1,3}|--verbose|--list\S*|--json|--help|-h|--version|--dry-run|--print\S*|--showConfig|--reporters?\S*|-showBuildSettings|-list)(?=\s|=|$)/;
+my $DETAIL  = qr/(?:^|\s)(?:-v{1,3}|-s|--nocapture|--verbose|--list\S*|--json|--help|-h|--version|--dry-run|--print\S*|--showConfig|--reporters?\S*|-showBuildSettings|-list)(?=\s|=|$)/;
 # writes files, never ends, or talks to something outside the repository
 my $NOREUSE = qr/--watch|(?:^|\s)-w\b|--fix|--write|(?:^|\s)-u\b|--update|--snapshot-update|--coverage|--cov\b|--ui\b|e2e|integration|smoke|live|staging|prod/i;
 
-# The parts of "cd app && CI=1 npm test 2>&1", or nothing when the shell does more than run things in a row:
-# with a pipe, ";" or "||" the exit code no longer says that the command passed.
-sub parts {
+# "npm test 2>&1 | tail -30; echo $?" is "npm test" with an end that only shows less. Returns both.
+my $WORD = qr/(?:[^|;&<>`\$"'\\\n]|"[^"`\$]*"|'[^']*')*/;
+sub core {
   my ($c) = @_;
   $c =~ s/^\s+|\s+$//g;
+  my $end = '';
+  $end = $1 if $c =~ s/(\s*;\s*echo\s+["']?[\w :=-]*(?:\$\?|\$\{PIPESTATUS\[0\]\})["']?)$//;
+  $end = $1 . $end while $c =~ s/(\s*\|\s*(?:tail(?!\s+-[fF])|head|grep|egrep)\b$WORD)$//;
   $c =~ s/\s+2>&1$//;
+  return ($c, $end);
+}
+# The parts of "cd app && CI=1 npm test", or nothing when the shell does more than run things in a row
+sub parts {
+  my ($c) = core($_[0]);
   return () if $c =~ /[|;<>`\n\r\\]|\$\(|(?<!&)&(?!&)/;
   my @p;
   for my $s (split /\s*&&\s*/, $c) {
@@ -64,7 +77,40 @@ sub parts {
   return @p;
 }
 sub is_check { my @p = parts($_[0]); return @p && !grep { $_ !~ $CHECK || $_ =~ $NOREUSE } @p }
-sub is_dull  { my @p = parts($_[0]); return @p && !grep { ($_ !~ $CHECK && $_ !~ $BUILD) || $_ =~ $DETAIL } @p }
+# Worth shortening: a command with a build or a test in it, unless somebody asked for detail or is looking for something in
+# the output. 1 when that is all it does, 2 when it does more, such as "cat package.json && npm test".
+sub is_dull {
+  my ($c) = @_;
+  my @p = parts($c);
+  return 1 if @p && (core($c))[1] !~ /grep/ && !grep { ($_ !~ $CHECK && $_ !~ $BUILD) || $_ =~ $DETAIL } @p;
+  $c =~ s/"[^"`]*"|'[^']*'/x/g;
+  return 0 if $c =~ /<</ || $c =~ /(?<![&>])&(?![&\d])/;            # a text that only mentions it, or a job in the background
+  my $found = 0;
+  for my $s (split /&&|\|\||;|\n/, $c) {
+    next if $s =~ /[`(<>](?!&1)/;                                 # into a file or a variable: not on the screen
+    my ($run, @pipe) = split /\|/, $s;
+    ($run) = core($run // '');
+    $run =~ s/^\s*(?:[A-Za-z_]\w*=\S*\s+)*//;
+    $run =~ s/\s+/ /g;
+    next unless $run =~ $CHECK || $run =~ $BUILD;
+    return 0 if $run =~ $DETAIL || grep { !/^\s*(?:tail|head)\b(?!\s+-[fF])/ } @pipe;
+    $found = 2;
+  }
+  return $found;
+}
+# only looks at things: cannot change how a test ends
+sub only_looks {
+  my ($c) = @_;
+  return 1 if is_check($c);
+  $c =~ s/"[^"`\$]*"|'[^']*'/x/g;
+  $c =~ s/\d?>&\d|\d?>\s*\/dev\/null//g;
+  return 0 if $c =~ /[>`]|\$\(/;
+  for (split /&&|\|\||[|;&\n]/, $c) {
+    next if /^\s*$/;
+    return 0 unless /^\s*(?:cd|ls|cat|head|tail|wc|grep|egrep|rg|pwd|echo|printf|tree|stat|file|which|type|date|sort|uniq|cut|jq|diff|true|sleep|less|sed(?!.*\s-\w*i)|find(?!.*-(?:exec|ok|delete|fprint))|git\s+(?:-C\s+\S+\s+)?(?:status|diff|log|show|branch|rev-parse|ls-files|blame|grep|add|commit|push))(?=\s|$)/;
+  }
+  return 1;
+}
 
 # ---- small helpers ----
 
@@ -91,6 +137,14 @@ sub note { # time, what, characters, seconds
   open my $h, '>>', "$data/saved.tsv" or return;
   syswrite $h, join("\t", time, @_) . "\n";
 }
+# If Claude keeps going around one of the plugin's ideas in a project, that idea is wrong there: stop it for a week.
+sub mark { my ($dir, $what, $good) = @_; folder("$data/trust"); open my $h, '>>', "$data/trust/" . key($dir, $what) or return; syswrite $h, $good ? '+' : '-'; return }
+sub trust {
+  my ($dir, $what) = @_;
+  my $t = substr(load("$data/trust/" . key($dir, $what)) // '', -12);
+  my $bad = $t =~ tr/-//;
+  return $bad < 3 || $bad * 3 < length($t);
+}
 sub answer {
   my ($event, %f) = @_;
   print JSON::PP->new->ascii->canonical->encode({ hookSpecificOutput => { hookEventName => $event, %f } });
@@ -112,19 +166,42 @@ sub git { # git, asked quietly: no locks, no hooks, no file watcher
   close $h or return;
   return $out // '';
 }
-# One word for the state of the code: the commit, and every changed or new file with its size and time.
+# The folder a command runs in, and the repository around it
+sub where {
+  my ($cwd, $c) = @_;
+  my $dir = $cwd;
+  while (($c // '') =~ /(?:^|&&)\s*cd\s+("[^"\$`]+"|'[^']+'|[^\s"'&|;\$`~]+)/g) { (my $d = $1) =~ s/^["']|["']$//g; $dir = $d =~ m{^(?:/|[A-Za-z]:)} ? $d : "$dir/$d" }
+  return $dir;
+}
+sub repo_of { # without starting git: this runs for every command
+  my ($d) = @_;
+  require Cwd;
+  $d = Cwd::abs_path($d) // return;
+  while (1) { return $d if -e "$d/.git"; $d =~ s{/[^/]*$}{} or return; return if $d eq '' }
+}
+# Something ran that could change how the tests end, without git seeing it: a build into an ignored folder, a service, a database
+sub moved {
+  my ($cwd, $c) = @_;
+  require Time::HiRes;
+  my %r = map { $_ => 1 } grep { defined } map { repo_of($_) } $cwd, where($cwd, $c);
+  save(folder("$data/moved") . '/' . key($_), Time::HiRes::time() . " $$") for keys %r;
+  return;
+}
+# One word for the state of the code: the commit, every changed or new file with its size and time, and what ran since.
 sub state_of {
   my ($cwd, $c) = @_;
+  $cwd = where($cwd, $c);
   my $top = git($cwd, 'rev-parse', '--show-toplevel') // return;
   chomp $top;
+  return if join(' ', parts($c)) =~ m{(?:^|[\s=:"'])(?:/|~|\.\./)};       # points outside: not ours to judge
   my $head = git($cwd, 'rev-parse', '-q', '--verify', 'HEAD') // return;
   my $st   = git($top, 'status', '--porcelain=v1', '-z', '--untracked-files=all', '--no-renames') // return;
   my @f    = map { substr $_, 3 } grep { length > 3 } split /\0/, $st;
   return if @f > 2000;
   require Digest::MD5; require Time::HiRes;
-  my $s = $head . $st;
+  my $s = $head . $st . (load("$data/moved/" . key(repo_of($cwd) // $top)) // '');
   # files git ignores but a test can depend on
-  for my $f (map({ "$top/$_" } @f), map { my $d = $_; map { "$d/$_" } '.env', '.env.local', '.env.test', 'node_modules/.package-lock.json', 'node_modules/.modules.yaml', 'node_modules/.yarn-integrity', '.venv/pyvenv.cfg' } $top, $cwd, map { m{^/} ? $_ : "$cwd/$_" } $c =~ /(?:^|&&)\s*cd\s+([\w.\/-]+)/g) {
+  for my $f (map({ "$top/$_" } @f), map { my $d = $_; map { "$d/$_" } '.env', '.env.local', '.env.test', 'node_modules/.package-lock.json', 'node_modules/.modules.yaml', 'node_modules/.yarn-integrity', '.venv/pyvenv.cfg' } $top, $cwd) {
     my @t = Time::HiRes::stat($f);
     $s .= "\0$f:" . (@t ? "$t[7]:$t[9]" : '-');
   }
@@ -136,36 +213,83 @@ sub key { require Digest::MD5; return Digest::MD5::md5_hex(join "\0", map { my $
 
 # ---- shorten ----
 
-sub shorten { # the warnings and errors, then the ending
-  my ($text, $passed) = @_;
+# Lines that say "this is fine" or "still busy", as the tools print them. This list is the whole of what can be left out:
+# a warning, a failure, a print somebody added, or a line from a tool nobody here knows is not on it.
+my $NOISE = qr/^(?:
+    \s*[\x{2713}\x{2714}\x{221a}\x{25c7}]\s.* | \s*ok\ \d+\b.* | ok\s+\S+\s+(?:[\d.]+s|\(cached\)) | PASS\s\S.* | \s*---\ PASS:.* | ===\ (?:RUN|PAUSE|CONT|NAME)\b.*   # mocha, jest, vitest, TAP, go
+  | test\ \S.*\ \.\.\.\ ok | (?:\S+\.py\ )?\.+\s*(?:\[\s*\d+%\])? | Test\ (?:Case|Suite)\ .*\ (?:started|passed)\b.* | \s+Passed\ \S.*\[.*\bms\]            # cargo, pytest, XCTest, dotnet
+  | \s*\#\ Subtest:\ .* | \s+(?:---|\.\.\.|duration_ms:\ [\d.]+|type:\ '(?:test|suite)')                                                             # node --test
+  | \[INFO\]\s*(?:-+|Down\w+(?:\ from)?\b.*|Running\ \S+|Tests\ run:\ \d+,\ Failures:\ 0,\ Errors:\ 0,\ Skipped:\ 0,\ Time\ elapsed.*)? | Progress\ \(\d+\):.* | >\ Task\ \S+(?:\ (?:UP-TO-DATE|NO-SOURCE|FROM-CACHE))?   # maven, gradle
+  | \s+(?:Compiling|Checking|Downloading|Downloaded|Fresh|Documenting|Adding|Locking|Updating)\ \S+\ v\d.*                                    # cargo
+  | \s*(?:Collecting\ \S|Downloading\ \S|Using\ cached\ \S|Requirement\ already\ satisfied:|Preparing\ metadata|Getting\ requirements\ to|Installing\ build\ dependencies|Building\ wheels?\ for|Created\ wheel\ for|Stored\ in\ directory:).*   # pip
+  | (?:Get:\d+\ |Hit:\d+\ |Ign:\d+\ |Selecting\ previously\ unselected|Preparing\ to\ unpack|Unpacking\ \S|Setting\ up\ \S|Processing\ triggers\ for|\(Reading\ database).*    # apt
+  | (?:==>\ (?:Downloading|Fetching|Pouring)\b|\#{3,}).* | Progress:\ resolved\ .* | npm\ (?:http|timing|sill|verb)\ .*                              # brew, pnpm, npm
+  | \#\d+\ (?:sha256:|extracting\ |transferring\ |resolve\ |DONE\b|CACHED\b).*                                                                # docker
+  | \[\s*(?:\d+%|\d+\/\d+)\]\ (?:Building|Linking|Built\ target|Compiling|Emitting|Merging|Wrapping|Planning|Copying|Write)\b.*                    # cmake, ninja, swift
+  | make(?:\[\d+\])?:\ (?:Entering|Leaving)\ directory\ .* | \s*(?:\S*\/)?(?:gcc|g\+\+|cc|c\+\+|clang|clang\+\+|rustc|swiftc|javac)\ -.*               # make
+  | (?:CompileC|CompileSwift\w*|Swift\w+|EmitSwiftModule|Ld|Libtool|CodeSign|Cp\w+|Copy\w*|Process\w+|ScanDependencies|ClangStatCache|Create\w+|MkDir|Touch|WriteAuxiliaryFile|RegisterExecutionPolicyException|Validate|GenerateDSYMFile|CompileAssetCatalog\w*|LinkStoryboards|RegisterWithLaunchServices|ExtractAppIntentsMetadata)\ .*\(in\ target\ .*   # xcodebuild
+  | \ {4}(?:cd\ \/|export\ \w+\\?=|builtin-\w|write-file\ |\/Applications\/Xcode).*
+)$/x;
+# passing, but something about it is worth knowing: slow, or partly skipped
+my $EVEN_SO = qr/\(\d{4,}\s?ms\)|\s\d{4,}ms$|\(\d+(?:\.\d+)?\s?s\)$|\#\s*(?:SKIP|TODO)\b|\|\s*\d+\s+(?:skipped|failed|todo)|\bwarn(?:ing)?s?:/i;
+
+sub noise { return $_[0] =~ $NOISE && $_[0] !~ $EVEN_SO }
+
+# Takes the noise out. Returns how many lines are gone, and the rest, in order and unchanged.
+sub shorten {
+  my ($text, $mixed) = @_;
   $text =~ s/\e\[[0-9;?]*[A-Za-z]//g;
   $text =~ s/\r\n/\n/g;
   $text =~ s/[^\n]*\r(?!\n)//g;                 # progress bars redraw one line
   my @l = split /\n/, $text;
-  my $n = @l;
-  for (@l) { $_ = substr($_, 0, 300) . ' ...' if length > 300 }
-  my $from = $n > 20 ? $n - 20 : 0;
-  my (@keep, %seen, $more);
-  for my $i (0 .. $from - 1) {
-    # in tests that passed, "error" and "fail" are only names of tests, such as "should handle errors"
-    next unless $l[$i] =~ ($passed ? qr/\b(?:warn(?:ing)?s?|deprecated|deprecation|vulnerab\w+|skipped)\b/i : qr/\b(?:warn(?:ing)?s?|errors?|fail\w*|deprecated|vulnerab\w+|skipped|panic|exception)\b/i);
-    next if $l[$i] =~ /^\s*(?:[\x{2713}\x{2714}\x{221a}]|ok\b|PASS\b|--- PASS)/;
-    (my $k = $l[$i]) =~ s/\d+/0/g;
-    next if $seen{$k}++;
-    if (@keep < 25) { push @keep, $l[$i] } else { $more++ }
+  my @gone = map { noise($_) } @l;
+  # The name of a group of tests, when everything in it went: "  cart" above "    works". It moves to one line at the end,
+  # because something a test printed can look the same.
+  my (@group, %times);
+  my $deep = sub { $l[$_[0]] =~ /^( *)\S/ ? length $1 : -1 };
+  my (@open);                                   # the lines below, from the inside out: [indent, all gone]
+  for my $i (reverse 0 .. $#l) {
+    my $d = $deep->($i);
+    next if $d < 0;
+    my ($in, $all) = (0, 1);
+    while (@open && $open[-1][0] > $d) { my $o = pop @open; $in = $o->[0]; $all &&= $o->[1] }
+    if (!$gone[$i] && $d >= 2 && $in == $d + 2 && $all) { $gone[$i] = 1; (my $g = $l[$i]) =~ s/^\s+|\s+$//g; unshift @group, $g unless $times{$g}++ }
+    push @open, [$d, $gone[$i] ? 1 : 0];
+    if (@open > 1 && $open[-2][0] == $d) { my $o = pop @open; $open[-1][1] &&= $o->[1] }
   }
-  push @keep, "... and $more more lines like these" if $more;
-  return ($n, join "\n", (@keep ? (@keep, '...') : ()), @l[$from .. $n - 1]);
+  if ($mixed) { # something else is in here too, perhaps a file: touch only long blocks, which a file does not have
+    my ($from, $many) = (0, 0);
+    for my $i (0 .. @l) {
+      if ($i < @l && ($gone[$i] || $l[$i] !~ /\S/)) { $many++ if $gone[$i]; next }
+      if ($many < 10) { $gone[$_] = 0 for $from .. $i - 1 }
+      ($from, $many) = ($i + 1, 0);
+    }
+    @group = ();
+    %times = ();
+    for my $i (grep { $gone[$_] && !noise($l[$_]) } 0 .. $#l) { (my $g = $l[$i]) =~ s/^\s+|\s+$//g; push @group, $g unless $times{$g}++ }
+  }
+  my ($n, @o) = (0);
+  for my $i (0 .. $#l) {
+    if ($gone[$i]) { $n++; next }
+    if ($l[$i] !~ /\S/ && (!@o || $o[-1] !~ /\S/)) { $n++ if $i && $gone[$i - 1]; next }
+    push @o, length $l[$i] > 2000 ? substr($l[$i], 0, 1500) . ' [...] ' . substr($l[$i], -400) : $l[$i];
+  }
+  push @o, '', 'All passed in: ' . join(' | ', map { $times{$_} > 1 ? "$_ (x$times{$_})" : $_ } @group) if @group;
+  return ($n, join "\n", @o);
 }
 
 # For any other command: the same content in fewer characters. Returns the text, and whether something was left out.
 sub tidy {
   my ($text, $c) = @_;
+  # the text of a file stays as it is: Claude may need it to the letter to edit it
+  return ($text, 0) if $c =~ /(?:^|[;&|(\n]\s*)(?:cat|head|tail|sed|awk|less|more|bat|nl|git\s+(?:show|diff))\b/;
+  # a search that hits a very long line: show the part around the hit
+  my ($hit) = $c =~ /\b(?:grep|rg)\b[^|]*?(?:"([^"]+)"|'([^']+)')/ ? grep { defined } $1, $2 : ();
   $text =~ s/\e\[[0-9;?]*[A-Za-z]//g;
   $text =~ s/\r\n/\n/g;
   $text =~ s/[^\n]*\r(?!\n)//g;
-  # JSON without its indentation. Not when a file is shown: Claude may need its exact text to edit it.
-  if ($text =~ /^\s*[\[{]/ && length $text < 400_000 && $c !~ /(?:^|[;&|(]\s*)(?:cat|head|tail|sed|awk|less|more|bat|git\s+(?:show|diff))\b/ && eval { JSON::PP->new->decode($text); 1 }) {
+  # JSON without its indentation
+  if ($text =~ /^\s*[\[{]/ && length $text < 400_000 && eval { JSON::PP->new->decode($text); 1 }) {
     $text =~ s/("(?:[^"\\]++|\\.)*+")|\s+/defined $1 ? $1 : ''/ge;
     return ($text, 0);
   }
@@ -174,7 +298,9 @@ sub tidy {
   for my $l (split /\n/, $text, -1) {
     if (@o && $l eq $o[-1] && length $l) { $same++; next }
     $flush->();
-    if (length $l > 2000) { $l = substr($l, 0, 1000) . ' [... ' . (length($l) - 1000) . ' more characters on this line]'; $cut = 1 }
+    if (length $l > 2000) { my $at = defined $hit && $l =~ /\Q$hit\E/i ? $-[0] : 0;
+      $at = $at > 700 ? $at - 500 : 0;
+      $l = ($at ? substr($l, 0, 200) . ' [...] ' : '') . substr($l, $at, 1000) . ' [... ' . (length($l) - 1000) . ' more characters on this line]'; $cut = 1 }
     push @o, $l;
   }
   $flush->();
@@ -186,34 +312,60 @@ sub tidy {
 # files nobody reads from top to bottom: written by a tool, or data
 sub guard {
   my ($in, $f, $size) = @_;
-  return 0 if !on('guard') || $size < 20_000;
+  return 0 if !on('guard') || $size < 20_000 || !trust($in->{cwd} // '', 'guard');
   my $made = $f =~ m{(?:^|[/\\])(?:package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lock|Cargo\.lock|poetry\.lock|uv\.lock|Pipfile\.lock|composer\.lock|Gemfile\.lock|go\.sum|Podfile\.lock|Package\.resolved)$|\.min\.(?:js|css)$|\.(?:js|css)\.map$};
   return 0 unless $made || ($size > 100_000 && $f =~ /\.(?:log|csv|tsv|jsonl|ndjson|sql|svg|snap|har)$/i);
-  return 0 if asked($in, $f);
+  if (asked($in, $f)) { note('unguard', 0, 0); mark($in->{cwd} // '', 'guard', 0); return 0 }
   note('guard', 0, 0);
+  mark($in->{cwd} // '', 'guard', 1);
   answer('PreToolUse', permissionDecision => 'deny', permissionDecisionReason =>
     sprintf('This is a %s file of %d KB, so reading all of it costs a lot of tokens. Search it with Grep, or read a part with offset and limit. If you do need all of it, make the same call again and it will go through.', $made ? 'generated' : 'data', $size / 1024));
   return 1;
 }
 
+sub prompt { # nothing of what you wrote is kept, only when, and whether it sounds like "run it"
+  my ($in) = @_;
+  save(folder("$data/turn") . '/' . key($in->{session_id} // ''), time . ' ' . (($in->{prompt} // '') =~ /\b(?:re-?run|run|again|test|tests|testing|lint|check|checks|verify|try|retry|flak\w+)\b/i ? 1 : 0));
+  sweep();
+  # Everything said so far goes along with every request. Say so when a conversation gets long: once at each step, to you, not to Claude.
+  my $f = $in->{transcript_path};
+  return unless on('resume_hint') && defined $f && !ref $f && open my $h, '<:raw', $f;
+  my $size = -s $h;
+  seek $h, $size - 200_000, 0 if $size > 200_000;
+  my $tail = do { local $/; <$h> } // '';
+  my ($last) = $tail =~ /.*"usage"\s*:\s*\{([^\n]*)/s or return;       # the last request, and what was sent with it
+  my $n = 0;
+  for my $k (qw(input_tokens cache_creation_input_tokens cache_read_input_tokens)) { $n += $1 if $last =~ /"$k"\s*:\s*(\d+)/ }
+  my $told = "$data/long/" . key($in->{session_id} // '');
+  my $before = load($told) // 0;
+  unlink $told if $n < 100_000;                                       # after /compact it starts over
+  my ($step) = grep { $n >= $_ } 600_000, 300_000, 150_000 or return;
+  return if $before >= $step;
+  folder("$data/long");
+  save($told, $step);
+  print JSON::PP->new->ascii->encode({ systemMessage => sprintf 'yare-saver: this conversation is %dk tokens, and all of it goes along with every step Claude takes. New topic? /clear. Same topic? /compact.', $n / 1000 });
+  return;
+}
 sub before {
   my ($in) = @_;
   my $t = $in->{tool_input} || {};
+  if (($in->{tool_name} // '') !~ /^(?:Read|Bash)$/) { moved($in->{cwd}, '') if defined $in->{cwd}; return }   # an edit, or a tool that can do anything
   if (($in->{tool_name} // '') eq 'Read') {
     my $f = $t->{file_path} // return;
     my $size = -s $f || 0;
-    if (index($f, "$data/logs/") == 0) { note('reread', $size, 0); return }     # Claude wanted the full log after all: not a saving
+    if (index($f, "$data/logs/") == 0) { note('reread', $size, 0); mark($in->{cwd} // '', 'shorten', 0); return }     # Claude wanted the full log after all: not a saving
     return if defined $t->{limit} || defined $t->{offset};
     return guard($in, $f, $size);
   }
   my $c = $t->{command} // return;
-  if (index($c, "$data/logs/") >= 0) { my ($f) = $c =~ /(\Q$data\E\/logs\/[\w.-]+)/; note('reread', ($f && -s $f) || 0, 0); return }
+  if (index($c, "$data/logs/") >= 0) { my ($f) = $c =~ /(\Q$data\E\/logs\/[\w.-]+)/; note('reread', ($f && -s $f) || 0, 0); mark($in->{cwd} // '', 'shorten', 0); return }
   my $cwd = $in->{cwd} // return;
+  moved($cwd, $c) unless only_looks($c);
   if ($c =~ /^\s*(?:cat|less|more|bat)\s+(["']?)([^\s"'|;&<>\$`*?]+)\1\s*$/) {   # the same file, by way of the shell
     my $f = $2 =~ m{^(?:/|[A-Za-z]:)} ? $2 : "$cwd/$2";
     return if guard($in, $f, -s $f || 0);
   }
-  return if !on('skip_repeats') || $t->{run_in_background} || !is_check($c);
+  return if !on('skip_repeats') || $t->{run_in_background} || !is_check($c) || !trust($cwd, 'skip');
   my $now = state_of($cwd, $c) // return;
   my $k   = key($cwd, same($c));
   return if known($in, $k, $now);
@@ -236,18 +388,23 @@ sub before {
   return;
 }
 sub who { return ($_[0]{session_id} // '') . '/' . ($_[0]{agent_id} // '') }   # subagents share the session's id
-# Answers for Claude when these tests already passed or failed on exactly this code
+# Answers for Claude when this command already ran on exactly this code
 sub known {
   my ($in, $k, $now) = @_;
+  my ($turn, $run) = split / /, load("$data/turn/" . key($in->{session_id} // '')) // '0 0';
   for my $how (qw(passed failed)) {
     my $old = load("$data/$how/$k") // next;
-    my ($state, $when, $secs, $chars, $who, $end) = split /\n/, $old, 6;
-    next if $state ne $now || time - $when >= ($how eq 'passed' ? $FRESH : $FAILED) || asked($in, $k);
+    my ($state, $when, $secs, $chars, $who, $code, $end) = split /\n/, $old, 7;
+    next if $state ne $now || time - $when >= ($how eq 'passed' ? $FRESH : $FAILED);
+    next if $when <= $turn && ($run || $how eq 'failed');       # you wrote since: you want it run, or you may have fixed something
+    if (asked($in, $k)) { note('undo', $chars, $secs); mark($in->{cwd}, 'skip', 0); next }
     note($how eq 'passed' ? 'skip' : 'again', $chars, $secs);
-    my $by = ($who eq ($in->{session_id} // '') ? 'you ran' : 'another Claude session ran') . ' this exact command here ' . ago(time - $when);
-    answer('PreToolUse', permissionDecision => 'deny', permissionDecisionReason => $how eq 'passed'
-      ? "Not run again, because it already passed: $by, and no file has changed since. Treat it as passed. It ended with:\n\n$end\n\nIf the user asked for a fresh run, or you have another reason, make the same call again and it will go through."
-      : "Not run again, because it already failed: $by, and no file has changed since, so it would fail the same way. It ended with:\n\n$end\n\nChange the code first. If the failure comes and goes, or you fixed something outside the code (a service, a setting), make the same call again and it will go through.");
+    mark($in->{cwd}, 'skip', 1);
+    my $mine = $who eq ($in->{session_id} // '');
+    $end = ending(6, $end) if $mine;                            # Claude has seen the rest
+    answer('PreToolUse', permissionDecision => 'deny', permissionDecisionReason =>
+      sprintf("Not run again: %s ran this exact command %s, and nothing has changed since, so this result still stands. Exit code %s. It ended with:\n\n%s\n\nTo run it anyway, make the same call again. Do that if it depends on something outside the code, or fails only sometimes.",
+        $mine ? 'you' : 'another Claude session', ago(time - $when), $code, $end));
     return 1;
   }
   return 0;
@@ -277,7 +434,8 @@ sub ending { # the last lines that say something, as bytes
   my @e = grep { /\S/ } split /\n/, $text;
   splice @e, 0, @e - $n if @e > $n;
   my $e = join "\n", map { length > 300 ? substr($_, 0, 300) . ' ...' : $_ } @e;
-  utf8::encode($e);
+  $e = substr $e, -3000 if length $e > 3000;
+  utf8::encode($e) if utf8::is_utf8($e);
   return $e;
 }
 
@@ -309,14 +467,20 @@ sub after {
   }
 
   my $dull = is_dull($c);
-  ($lines, $short) = shorten($all, is_check($c)) if $dull || is_check($c);
-  if ($dull && on('shorten') && length $all > $MIN && length($all) - length($short) > $MIN / 2) {
+  ($lines, $short) = shorten($all, $dull == 2) if $dull || is_check($c);
+  my $left = 'passing tests and progress lines, nothing else';
+  if ($file && $dull && length $short > 9000) {   # Claude Code would show 2,000 characters of this: show the beginning and the ending
+    $short = substr($short, 0, 3000) . "\n[... the middle is only in the log ...]\n" . substr($short, -5000);
+    $left  = 'passing tests, progress lines and the middle';
+  }
+  if ($dull && on('shorten') && trust($in->{cwd} // '', 'shorten') && length $all > $MIN && length($all) - length($short) > $MIN / 2) {
     my $log = folder("$data/logs") . '/' . time . "-$$.log";
     my $raw = $all;
     utf8::encode($raw);
     if (save($log, $raw)) {
-      my $text = "$short\n\n[It passed. Shortened by the yare-saver plugin from $lines lines to the warnings and the ending. All of it: $log]";
+      my $text = "$short\n\n[yare-saver left out $lines lines: $left. All of it: $log]";
       if (length $text < length $all) {
+        mark($in->{cwd} // '', 'shorten', 1);
         note('short', $seen > length $text ? $seen - length $text : 0, 0);
         $seen = length $text;
         my %new = (%$r, stdout => $text, stderr => '');
@@ -341,10 +505,11 @@ sub after {
     }
     sweep();
   }
+  moved($in->{cwd}, $c) if defined $in->{cwd} && !only_looks($c);         # it is done only now
   # remember the pass, unless a file changed while it ran
   my ($k, $state, $secs, $run) = finished($in, $c) or return;
   if ($state) {
-    save(folder("$data/passed") . "/$k", join "\n", $state, time, sprintf('%.0f', $secs), $seen, $in->{session_id} // '', ending(6, $short));
+    save(folder("$data/passed") . "/$k", join "\n", $state, time, sprintf('%.0f', $secs), $seen, $in->{session_id} // '', 0, ending(30, $short));
     unlink "$data/failed/$k";
   }
   landed($in, $k, $run);
@@ -354,10 +519,11 @@ sub failed {
   my ($in) = @_;
   my $c = $in->{tool_input}{command} // return;
   my $e = $in->{error} // '';
+  moved($in->{cwd}, $c) if defined $in->{cwd} && !only_looks($c);
   my ($k, $state, $secs, $run) = finished($in, $c) or return;
   # only an ordinary "tests failed": not a crash, a missing program, a signal or a time limit
   if ($state && !ref $e && !$in->{is_interrupt} && $e =~ /^Exit code (\d+)/ && $1 < 126 && $e !~ /timed? ?out|ECONN|EADDRINUSE|ENOTFOUND|connection refused|No space left/i) {
-    save(folder("$data/failed") . "/$k", join "\n", $state, time, sprintf('%.0f', $secs), length $e, $in->{session_id} // '', ending(30, (shorten($e))[1]));
+    save(folder("$data/failed") . "/$k", join "\n", $state, time, sprintf('%.0f', $secs), length $e, $in->{session_id} // '', $1, ending(30, (shorten($e))[1]));
     unlink "$data/passed/$k";
   }
   landed($in, $k, $run);
@@ -367,9 +533,9 @@ sub sweep { # old files go, at most once an hour
   my $mark = "$data/swept";
   return if -e $mark && time - (stat _)[9] < 3600;
   save($mark, '');
-  for my $d (qw(logs passed failed running inflight told)) {
+  for my $d (qw(logs trust passed failed running inflight told turn moved long)) {
     opendir my $h, "$data/$d" or next;
-    for (readdir $h) { my $f = "$data/$d/$_"; unlink $f if -f $f && time - (stat _)[9] > ($d eq 'logs' ? $KEEP : 86400) }
+    for (readdir $h) { my $f = "$data/$d/$_"; unlink $f if -f $f && time - (stat _)[9] > ($d eq 'logs' || $d eq 'trust' ? $KEEP : 86400) }
   }
   return;
 }
@@ -387,22 +553,28 @@ sub report {
       chomp;
       my ($t, $what, $c, $s) = split /\t/;
       next unless defined $s && $t =~ /^\d+$/ && $t > time - $days * 86400;
-      $n{$what}++; $ch{$what} += $c; $secs += $s if $what eq 'skip' || $what eq 'again';
+      $n{$what}++; $ch{$what} += $c; $secs += $what eq 'undo' ? -$s : $s if $what =~ /^(?:skip|again|undo)$/;
     }
   }
-  $_ //= 0 for @n{qw(short skip again tidy guard reread)}, @ch{qw(short skip again tidy reread)};
+  $_ //= 0 for @n{qw(short skip again tidy guard reread undo unguard)}, @ch{qw(short skip again tidy reread undo)};
   my $span = $days == 1 ? 'Last 24 hours' : "Last $days days";
   if (!grep { $_ } @n{qw(short skip again tidy guard)}) { print "$span: nothing saved yet. It works when a command prints a lot, or when the same tests run twice on the same code.\n"; return }
-  my $chars = $ch{short} + $ch{skip} + $ch{again} + $ch{tidy} - $ch{reread};
+  my $chars = $ch{short} + $ch{skip} + $ch{again} + $ch{tidy} - $ch{reread} - $ch{undo};
   $chars = 0 if $chars < 0;
+  $secs  = 0 if $secs < 0;
   printf "%s: about %s tokens that Claude did not have to read.\n\n", $span, commas($chars / 4);
-  printf "- %s shortened (builds, tests and installs that passed)\n", plural($n{short}, 'long output', 'long outputs') if $n{short};
+  printf "- %s shortened (passing tests and progress lines left out)\n", plural($n{short}, 'long output', 'long outputs') if $n{short};
   printf "- %s tidied\n", plural($n{tidy}, 'other output', 'other outputs') if $n{tidy};
   my @runs = (($n{skip} ? "$n{skip} had already passed" : ()), ($n{again} ? "$n{again} had just failed" : ()));
   printf "- %s not repeated on unchanged code: %s%s\n", plural($n{skip} + $n{again}, 'test run', 'test runs'), join(', ', @runs),
     $secs >= 60 ? sprintf('. That is %s of testing', plural(int($secs / 60 + 0.5), 'minute', 'minutes')) : $secs >= 1 ? sprintf('. That is %s of testing', plural(int $secs, 'second', 'seconds')) : '' if @runs;
   printf "- %s searched instead of read whole (not in the total)\n", plural($n{guard}, 'big file', 'big files') if $n{guard};
-  printf "- %s read in full after all (taken off the total)\n", plural($n{reread}, 'log was', 'logs were') if $n{reread};
+  printf "- %s read after all (taken off the total)\n", plural($n{reread}, 'full log was', 'full logs were') if $n{reread};
+  printf "- %s run anyway (taken off the total)\n", plural($n{undo}, 'skipped test was', 'skipped tests were') if $n{undo};
+  my $around = $n{reread} + $n{undo} + $n{unguard};
+  printf "- Claude went around it %s, which costs an extra step each time\n", plural($around, 'time', 'times') if $around;
+  opendir my $d, "$data/trust"; my $off = $d ? grep { my $t = substr(load("$data/trust/$_") // '', -12); my $b = $t =~ tr/-//; $b >= 3 && $b * 3 >= length $t } readdir $d : 0;
+  printf "- It turned itself off for %s where it did not fit the project\n", plural($off, 'thing', 'things') if $off;
   print "\nAn estimate: 4 characters count as one token, and each output counts once, although Claude re-reads the conversation on every turn.\n";
   return;
 }
@@ -490,14 +662,7 @@ if ($mode eq 'start') {
       $hint = sprintf 'yare-saver: this conversation is %dk tokens and no longer cached, so your next message sends all of it at full price%s. New topic? /clear first. Staying on it for a while? /compact.', $n / 1000, $usd && $usd >= 0.01 ? sprintf(' (about $%.2f)', $usd) : '';
     }
   }
-  exit 0 unless on('shorten') || on('skip_repeats') || $hint;
-  my @say;
-  push @say, 'Run builds and tests as plain commands, without "| tail", "| head" or "; echo $?": when they pass, the output is shortened for you.' if on('shorten');
-  push @say, 'If a test run is skipped because the same code already passed or failed, that result is real and you can use it.' if on('skip_repeats');
-  my @out;
-  push @out, '"systemMessage":"' . $hint . '"' if $hint;
-  push @out, '"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"' . join(' ', map { s/"/\\"/gr } @say) . '"}' if @say;
-  print '{', join(',', @out), '}';
+  print '{"systemMessage":"' . $hint . '"}' if $hint;
   exit 0;
 }
 if ($mode eq 'report') { report(@ARGV); exit 0 }
@@ -505,12 +670,12 @@ if ($mode eq 'usage') { usage(@ARGV); exit 0 }
 eval {
   binmode STDIN;
   my $raw = do { local $/; <STDIN> } // '';
-  # most commands are of no interest: leave before loading the JSON reader
-  exit 0 unless ($mode eq 'after' && length $raw > $MIN) || $raw =~ /test|lint|check|build|make|install|\bci\b|tsc|types|mypy|pyright|ruff|vet|clippy|rspec|jest|yarn|sync|webpack|turbo|vite|next|rollup|\bnx\b|\badd\b|\bi\b|update|upgrade|assemble|package|restore|download|"Read"|yare-saver|"command"\s*:\s*"\s*(?:cat|less|more|bat) /;
+  # most calls are of no interest: leave before loading the JSON reader
   exit 0 if $raw =~ /"tool_name"\s*:\s*"Read"/ && $raw !~ /lock|\.sum|\.map|\.min\.|shrinkwrap|Package\.resolved|\.(?:log|csv|tsv|jsonl|ndjson|sql|svg|snap|har)"|yare-saver/i;
+  exit 0 if $mode eq 'before' && $raw =~ /"command"\s*:\s*"(?:ls|rg|grep|pwd|git (?:status|diff|log|show)|sed -n|head|tail|wc)\b[^|;&>`\$\\]*"/ && $raw !~ /yare-saver/;
   require JSON::PP;
   my $in = JSON::PP->new->utf8->decode($raw);
-  $mode eq 'before' ? before($in) : $mode eq 'after' ? after($in) : $mode eq 'failed' ? failed($in) : ();
+  $mode eq 'before' ? before($in) : $mode eq 'after' ? after($in) : $mode eq 'failed' ? failed($in) : $mode eq 'prompt' ? prompt($in) : ();
   1;
 };
 exit 0;

@@ -1,5 +1,5 @@
 {
-  "description": "Runs when a session starts, before and after shell commands, and before a file is read",
+  "description": "Runs when a session starts, when you send a message, before Claude uses a tool, and after shell commands",
   "hooks": {
     "SessionStart": [
       {
@@ -12,9 +12,20 @@
         ]
       }
     ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v perl >/dev/null 2>&1 || exit 0; perl \"${CLAUDE_PLUGIN_ROOT}/scripts/saver.pl\" prompt",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
     "PreToolUse": [
       {
-        "matcher": "Bash|Read",
+        "matcher": "Bash|PowerShell|Read|Edit|Write|NotebookEdit|mcp__.*",
         "hooks": [
           {
             "type": "command",

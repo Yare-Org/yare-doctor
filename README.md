@@ -69,7 +69,7 @@ In Claude Code:
 /plugin install yare-saver@yare
 ```
 
-When a build or test passes, Claude reads the warnings and the ending instead of every line. When the same tests just ran and no file changed, they don't run again, even from another session. `/yare-saver:usage` shows where your tokens went, and `/yare-saver:saved` what the plugin saved. [How it works, and what it leaves alone](plugins/yare-saver/README.md).
+It leaves passing tests and progress lines out of what Claude reads, and nothing else. When the same tests just ran and nothing changed, they don't run again, even from another session. It tells you when a conversation has become expensive. `/yare-saver:usage` shows where your tokens went, and `/yare-saver:saved` what the plugin saved. [How it works, what we measured, and what it leaves alone](plugins/yare-saver/README.md).
 
 ## What it does not do
 
@@ -81,7 +81,7 @@ When a build or test passes, Claude reads the warnings and the ending instead of
 
 - **Overlap is not lost time.** `week` shows how often builds ran at the same time. If the same command ran both alone and next to another build, it also shows both typical times, but your code changed between those runs, so treat it as a hint.
 - **`week` sees Claude Code and Codex only**, because those keep logs it can read. Commands an agent started in the background are counted separately, and anything over half an hour is left out: that was usually waiting for your OK.
-- **Finding agents is by program name and parentage**, so it can miss one or name one wrongly. Antigravity is recognised from published process lists; we have not launched it ourselves. The other 25 were launched for real on one Mac.
+- **Finding agents is by program name and parentage**, so it can miss one or name one wrongly. We started about 50 of the 70 for real to check. The rest, such as Amazon Q and Rovo Dev, are matched by the program names in their docs.
 - **"Looks forgotten", "idle helper" and "leftover" are guesses** with fixed thresholds. `yare-doctor --rules` prints every one of them.
 - CPU is measured between two moments, not read from `ps`, and is a share of the whole machine.
 - Every release is tested on real macOS (Apple silicon and Intel), Linux and Windows machines, but those have no agents running. If it is wrong on yours, `yare-doctor capture > capture.txt` (a process list with arguments masked) makes a useful issue.

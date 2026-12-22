@@ -14,16 +14,35 @@ Claude has no memory between requests, so Claude Code sends the whole conversati
 
 ## What it does by itself
 
-- **Shortens long output.** When a build, test or install passes, Claude reads the warnings and the ending instead of every line. The full log stays on your disk for 7 days, and Claude knows where it is. Output of a run that failed is never touched.
-- **Does not repeat test runs.** If the same tests, lint or type check passed in the last 30 minutes, or failed in the last 10, and no file changed since, Claude gets that result instead of running them again.
+- **Leaves the noise out of build and test output.** Passing tests and progress lines go. Every other line stays, in order. The full log is on your disk for 7 days, and Claude knows where.
+- **Does not repeat test runs.** If the same tests, lint or type check passed in the last 30 minutes, or failed in the last 10, and nothing happened since that could change that, Claude gets that result instead of running them again.
 - **Shares a run between sessions.** If another session is running the same tests on the same code right now, it waits up to a minute for that result instead of starting a second run.
-- **Tidies other output.** JSON without its indentation, repeated lines folded, no progress bars or colour codes, lines over 2,000 characters cut (and kept on disk).
+- **Tidies other output.** JSON without its indentation, repeated lines folded, no progress bars or colour codes, lines over 2,000 characters cut (and kept on disk). The text of a file is never touched.
 - **Guards big files.** Claude is asked to search lockfiles, minified files, source maps, and logs or data files over 100 KB instead of reading them whole.
-- **Warns before an expensive resume.** When you resume a conversation of over 100,000 tokens that is no longer cached, you see what the next message costs. Only you see it, so it adds no tokens.
+- **Tells you when a conversation is expensive.** Once at 150,000, 300,000 and 600,000 tokens, and before you resume a big one that is no longer cached. Only you see it, so it adds no tokens.
 
-Claude can always ask twice to run or read something anyway. To make this work, the plugin adds two lines to each session (about 60 tokens).
+It gives Claude no instructions. Installing it adds one line to each session: what `/yare-saver:doctor` is for.
 
-How much it saves depends on your work. For example, `npm test` in expressjs/body-parser prints 396 lines, and Claude reads 22 (94% fewer characters). Most other output barely changes. `/yare-saver:saved` shows your own number.
+## Does Claude still do the job as well?
+
+That comes first. Where saving tokens and seeing everything are at odds, Claude sees everything:
+
+- **It only leaves out lines it knows.** There is a [list of patterns](scripts/saver.pl) for passing tests and progress, and a line that is not on it stays: a failure, a warning, a print you added, a tool nobody here has heard of. Tests that passed but were slow or partly skipped stay too. To check, we hid 12,000 such lines at random places in the output of mocha, vitest, cargo, pytest, pip and node: none was lost.
+- **Output of a command that failed is never touched.**
+- **In doubt, the tests run.** An old result is dropped after any edit, any command that does more than look (a build, a script, starting a service), any call to an MCP server, and when you ask for the tests yourself. A failure is dropped as soon as you write anything.
+- **Claude can always go around it** by asking twice, and when it does so often, the plugin turns that part off for that project for a week.
+
+We also gave Claude five coding tasks on two real projects, three times with the plugin and three times without. Checks that Claude never saw graded the work: **15 of 15 right with the plugin, 15 of 15 without.** That is a small test. It rules out a big difference, not a small one. Run it yourself with [compare.py](https://github.com/Yare-Org/yare-doctor/blob/main/tests/compare.py); it uses your own Claude account.
+
+## How much does it save?
+
+It depends on your work, and it is often little:
+
+- **A long test run:** `npm test` in expressjs/body-parser prints 396 lines, and Claude reads 25 (90% fewer characters).
+- **Whole tasks:** in the 15 tasks above it had something to do in 3, and those cost about a quarter less. In the other 12, Claude had already cut the output itself (`npm test | tail -30`). All 15 together cost 3% less, which can be chance.
+- It does most in projects with long test output, and when several sessions work on the same code.
+
+`/yare-saver:saved` shows your own number, and takes off what Claude read or ran after all.
 
 ## Commands
 
@@ -37,9 +56,9 @@ Add a number to the first two for another number of days.
 
 ## Good to know
 
-- **Private.** It makes no network calls. Logs and results stay in the plugin's own folder.
-- **Careful.** It never approves a command and never changes one. A command with a pipe, `;` or `||` is left alone, because then nobody can tell that it passed. Repeats are only skipped inside a git repository.
-- **It cannot see everything.** Tests that depend on something outside the repository, such as a database, can change without a file changing. Commands with `e2e`, `integration` or `staging` in them always run. You can turn each part off in the plugin's settings.
+- **Private.** It makes no network calls. Logs and results stay in the plugin's own folder. Of what you write to Claude it keeps only the time.
+- **Careful.** It never approves a command and never changes one. Repeats are only skipped inside a git repository.
+- **It cannot see everything.** Something you do outside Claude, such as changing a database by hand, can change a test without a file changing. Commands with `e2e`, `integration` or `staging` in them always run. You can turn each part off in the plugin's settings.
 - **Token counts are estimates**, at 4 characters for a token.
 - Needs `perl`, which macOS and Git for Windows have, and nearly every Linux. Without it the plugin does nothing.
 

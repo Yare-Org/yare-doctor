@@ -1,8 +1,8 @@
 {
   "name": "yare-saver",
   "displayName": "Yare Saver",
-  "version": "0.1.0",
-  "description": "Saves tokens and compute: shortens long output, does not repeat test runs on unchanged code (even across sessions), and shows where your tokens go.",
+  "version": "0.2.0",
+  "description": "Saves tokens and compute without hiding anything Claude needs: leaves out passing tests and progress lines, does not repeat test runs on unchanged code (even across sessions), and shows where your tokens go.",
   "author": { "name": "Yare", "url": "https://meetyare.dev/?ref=plugin" },
   "homepage": "https://meetyare.dev/?ref=plugin",
   "repository": "https://github.com/Yare-Org/yare-doctor",
@@ -12,19 +12,19 @@
     "shorten": {
       "type": "boolean",
       "title": "Shorten long output",
-      "description": "When a build, test or install passes, Claude gets the warnings and the ending. The full log stays on your disk for 7 days.",
+      "description": "Leave passing tests and progress lines out of build and test output. Every other line stays. The full log is on your disk for 7 days.",
       "default": true
     },
     "skip_repeats": {
       "type": "boolean",
       "title": "Skip repeated tests",
-      "description": "Do not run the same tests, lint or type check again when they passed in the last 30 minutes, or failed in the last 10, and no file changed since. If another session is running them right now, wait up to a minute for its result.",
+      "description": "Do not run the same tests, lint or type check again when they passed in the last 30 minutes, or failed in the last 10, and nothing happened since that could change the result. If another session is running them right now, wait up to a minute for its result.",
       "default": true
     },
     "tidy": {
       "type": "boolean",
       "title": "Tidy other output",
-      "description": "For any other command: print JSON without its indentation, fold repeated lines, drop progress bars and colour codes, and cut lines over 2,000 characters.",
+      "description": "For any other command: print JSON without its indentation, fold repeated lines, drop progress bars and colour codes, and cut lines over 2,000 characters. The text of a file is never touched.",
       "default": true
     },
     "guard": {
@@ -35,8 +35,8 @@
     },
     "resume_hint": {
       "type": "boolean",
-      "title": "Warn before an expensive resume",
-      "description": "When you resume a conversation of over 100,000 tokens that is no longer cached, say what the next message costs.",
+      "title": "Say when a conversation is expensive",
+      "description": "Tell you, not Claude, when a conversation passes 150,000, 300,000 or 600,000 tokens, and before you resume a big one that is no longer cached.",
       "default": true
     }
   }
