@@ -1,6 +1,6 @@
 # Yare Saver
 
-A Claude Code plugin that saves tokens and compute. In our tests, Claude fixed the same 14 bugs with **40% fewer tokens** and 15% lower cost, and the work was as good. And with three agents building, **your own build took 20 seconds instead of 37**.
+A Claude Code plugin that saves tokens and compute. In our tests, Claude fixed the same 14 bugs with **40% fewer tokens** and 15% lower cost, and the work was as good. And with three agents building, **your own build took 18 seconds instead of 36**.
 
 ```
 /plugin install yare-saver --marketplace Yare-Org/yare-doctor
@@ -68,8 +68,8 @@ Three agents build, and so do you. We timed it on two real projects (ripgrep and
 
 | | Without | With |
 |---|---|---|
-| Your build | 37.4 s | **19.5 s** |
-| An agent's build, with its wait | 39.5 s | 36.8 s |
+| Your build | 35.7 s | **17.8 s** |
+| An agent's build, with its wait | 38.0 s | 37.1 s |
 | Builds the agents finished | 24 | 24 |
 
 Your build doesn't ask the plugin anything: it sees it in the list of running programs, and holds back Claude's next one. A build that already runs is never paused.
