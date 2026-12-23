@@ -420,19 +420,19 @@ sub before {
 # ---- taking turns ----
 #
 # Three builds at once each get a third of the processor, so all three are slow. In turns the first is done in a third of
-# the time and the last no later than before. That only holds while the machine is full, so a build waits only if
+# the time, and the last at about the same time as before. That only holds while the machine is full, so a build waits only if
 #   - another session, another agent or you are building right now, and
 #   - the processor is busy, or memory is short.
 # It never waits longer than $TURN, never for its own session, and when it cannot tell, it starts.
 
-# How much of the processor was idle during the last second: 0 to 1, or nothing if this system will not say
+# How much of the processor was idle during the last second: 0 to 1, -1 to look at everything again, or nothing if this system will not say
 sub idle {
   my ($stop) = @_;                                                 # says when there is no need to look any longer
   return $ENV{YARE_SAVER_IDLE} if defined $ENV{YARE_SAVER_IDLE};   # for the tests
   if (-r '/proc/stat') {                                           # Linux, and Git for Windows
     my $look = sub { my ($l) = split /\n/, load('/proc/stat') // ''; my (undef, @n) = split ' ', $l // ''; my $all = 0; $all += $_ for @n[0 .. ($#n < 7 ? $#n : 7)]; return ($all, ($n[3] // 0) + ($n[4] // 0)) };
     my ($a, $i) = $look->();
-    for (1 .. 8) { select undef, undef, undef, 0.125; return 1 if $stop && $stop->() }
+    for (1 .. 8) { select undef, undef, undef, 0.125; return -1 if $stop && $stop->() }
     my ($b, $j) = $look->();
     return $b > $a ? ($j - $i) / ($b - $a) : undef;
   }
@@ -450,7 +450,7 @@ sub short_of_memory {
 }
 # A build that no Claude session with this plugin started: yours, in a terminal or an editor, or another agent's
 my $TOOL = qr{^(?:\S*/)?(?:
-    xcodebuild(?=\s).*\b(?:build|test|archive)\b | (?:cargo|swift|go)\s+(?:build|test|check|clippy|vet|nextest)\b | swift-(?:build|test)\b | rustc\s | ninja\b | cmake\s+--build
+    xcodebuild(?=\s).*\b(?:build|test|archive)\b | (?:cargo|swift|go)\s+(?:build|test|check|clippy|vet|nextest)\b | swift-(?:build|test)\b | rustc\s | swift-frontend\s | clang\s.*\s-c\s | ninja\b | cmake\s+--build
   | (?:python[\d.]*\s+)?(?:-m\s+|\S*/)?pytest\b
   | (?:node|bun)\s+(?:\S*/)?(?:jest|tsc|webpack|eslint|(?:next|vite|turbo|nx)(?:\.m?js)?\s+build|vitest(?:\.m?js)?\s+run)\b
 )}x;
@@ -465,7 +465,7 @@ sub yours {
   }
   for my $pid (@hit) {
     my ($p, $claude, $n) = ($pid, 0, 0);
-    while ($p && $p > 1 && $n++ < 40) { $claude = 1, last if ($args{$p} // '') =~ m{^(?:\S*/)?(?:claude(?:\.exe)?(?=\s|$)|(?:node|bun)\s+\S*claude)}; $p = $up{$p} }
+    while ($p && $p > 1 && $n++ < 40) { $claude = 1, last if ($args{$p} // '') =~ m{(?:^|/)claude(?:\.exe)?(?=\s|$)|^(?:\S*/)?(?:node|bun)\s+\S*claude}; $p = $up{$p} }
     return 1 unless $claude;
   }
   return 0;

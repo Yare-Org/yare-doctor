@@ -270,8 +270,14 @@ MAC = '  1  0 10-01:02:03 /sbin/launchd\n 50 1 01:00:00 -zsh\n'
 mine = {'YARE_SAVER_PS': MAC + ' 60 50 00:12 /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild -scheme App build\n'}
 clear(); took = timed('cargo test', 'T1', 'z1', YARE_SAVER_TURN='1', **mine, **FULL)
 check('your own build in a terminal goes first', took > .9, took)
+clear(); took = timed('cargo test', 'T1', 'z0', YARE_SAVER_TURN='1', YARE_SAVER_PS=MAC + ' 61 1 01:30 /Applications/Xcode.app/Contents/SharedFrameworks/SwiftBuild.framework/XCBBuildService\n 62 61 00:03 /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift-frontend -frontend -c a.swift\n', **FULL)
+check('... also when it runs in Xcode', took > .9, took)
+clear(); bash('before', 'cargo build', 'T3', 'z6'); bash('after', 'cargo build', 'T3', 'z6'); bash('before', 'cargo build', 'T3', 'z7')
+th = later(bash, 'after', 'cargo build', 'T3', 'z7'); took = timed('cargo test', 'T1', 'z8', YARE_SAVER_TURN='3', **mine, **FULL); th.join()
+check('... also when another agent finishes while yours still runs', took > 2.8, took)
+clear(); bash('before', 'cargo build', 'T1', 'z9')
 check('... unless there is room for both', 0 <= timed('go build ./...', 'T2', 'z2', **{**mine, 'YARE_SAVER_IDLE': '1'}) < 4)
-for what, line in (("another Claude session's", ' 70 50 00:30 claude\n 71 70 00:02 /bin/zsh -c cargo test\n 72 71 00:02 cargo test\n'), ('one that runs for hours', ' 60 50 02:00:12 cargo test\n'), ('a watcher', ' 60 50 00:12 node /x/node_modules/.bin/tsc --watch\n'), ('an editor', ' 60 50 00:12 vim cargo build.md\n')):
+for what, line in (("another Claude session's", ' 70 50 00:30 claude\n 71 70 00:02 /bin/zsh -c cargo test\n 72 71 00:02 cargo test\n'), ("a session's in the desktop app", ' 70 1 00:30 /Users/x/Library/Application Support/Claude/claude-code/2/claude.app/Contents/MacOS/claude --verbose\n 72 70 00:02 cargo test\n'), ('one that runs for hours', ' 60 50 02:00:12 cargo test\n'), ('a watcher', ' 60 50 00:12 node /x/node_modules/.bin/tsc --watch\n'), ('an editor', ' 60 50 00:12 vim cargo build.md\n')):
     clear(); check(f'not taken for your build: {what}', timed('go build ./...', 'T1', 'z3', YARE_SAVER_PS=MAC + line, **FULL) < 1)
 real = subprocess.run(['perl', '-e', 'my $f = shift; local @ARGV; open my $h, "<", $f; local $/; my $c = <$h>; my ($s) = $c =~ /(sub load \\{.*?\\n)/; my ($i) = $c =~ /(sub idle \\{.*?\\n\\}\\n)/s; delete $ENV{YARE_SAVER_IDLE}; eval "$s $i 1" or die $@; my $v = idle(); print defined $v ? $v : "unknown"', str(SAVER)], capture_output=True, encoding='utf-8')
 check('it can tell how busy this machine is', re.fullmatch(r'[01](\.\d+)?', real.stdout or '') is not None, real.stdout + real.stderr)
