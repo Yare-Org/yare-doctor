@@ -24,7 +24,7 @@ def git(*a):
 
 
 def raw(mode, text, **env):
-    r = subprocess.run(['perl', SAVER, mode], input=text, capture_output=True, encoding='utf-8', env={**os.environ, 'CLAUDE_PLUGIN_DATA': str(data), **env})
+    r = subprocess.run(['perl', SAVER, mode], input=text, capture_output=True, encoding='utf-8', env={**os.environ, 'CLAUDE_PLUGIN_DATA': str(data), 'YARE_SAVER_IDLE': '1', 'YARE_SAVER_PS': '', **env})
     check('never fails and never prints an error', r.returncode == 0 and r.stderr == '', r.stderr[:300])
     return json.loads(r.stdout)['hookSpecificOutput'] if r.stdout else None
 
@@ -206,6 +206,76 @@ check('a run that never ends does not hold anyone', before('npm run test:gone', 
 before('npm run test:own', session='a')
 t0 = time.time()
 check('a session does not wait for itself', before('npm run test:own', session='a') is None and time.time() - t0 < 1.5)
+
+# ---- taking turns: a full machine is YARE_SAVER_IDLE=0, one with room is 1 ----
+FULL = {'YARE_SAVER_IDLE': '0'}
+
+
+def bash(mode, command, session, tid, extra=None, **env):
+    more = {'tool_response': {'stdout': '', 'stderr': '', 'interrupted': False, 'isImage': False}} if mode == 'after' else {'error': 'Exit code 1'} if mode == 'failed' else {}
+    return raw(mode, json.dumps({'session_id': session, 'cwd': str(repo), 'tool_name': 'Bash', 'tool_use_id': tid, 'tool_input': {'command': command, **(extra or {})}, **more}), **env)
+
+
+def timed(*a, **k):
+    t = time.time(); got = bash('before', *a, **k)
+    return time.time() - t if got is None else -1
+
+
+def clear():
+    for f in (data / 'turns').glob('*'): f.unlink()
+
+
+clear()
+took = timed('cargo build', 'T1', 'x1', **FULL)
+check('nobody else is building: no wait, even on a full machine', took < 1, took)
+th = later(bash, 'after', 'cargo build', 'T1', 'x1')
+took = timed('go build ./...', 'T2', 'x2', **FULL); th.join()
+check('on a full machine the second build waits for the first', .8 < took < 3, took)
+bash('failed', 'go build ./...', 'T2', 'x2')
+check('a failed build gives up its turn too', not list((data / 'turns').glob('*')), list((data / 'turns').glob('*')))
+bash('before', 'cargo build', 'T1', 'x3')
+took = timed('go build ./...', 'T2', 'x4')
+check('with room to spare it starts beside the other one', 0 <= took < 4, took)
+clear(); bash('before', 'cargo build', 'T1', 'x5')
+took = timed('go build ./...', 'T2', 'x6', YARE_SAVER_TURN='1', **FULL)
+check('it never waits longer than the limit', .9 < took < 3, took)
+clear(); bash('before', 'cargo build', 'T1', 'x7')
+check('a session does not wait for its own build', timed('go test ./...', 'T1', 'x8', **FULL) < 1)
+for c, more in (('ls -la && echo cargo build', {}), ('npm install', {}), ('npm run dev', {}), ('git commit -m "npm test"', {}), ('jest --watch', {}), ('cargo build --help', {}), ('cargo build', {'run_in_background': True})):
+    check(f'does not wait: {c}', timed(c, 'T3', 'x9', more, **FULL) < 1)
+check('it can be turned off', timed('cargo build', 'T3', 'x10', CLAUDE_PLUGIN_OPTION_TAKE_TURNS='false', **FULL) < 1)
+raw('prompt', json.dumps({'session_id': 'T1', 'prompt': 'stop, do something else'}))
+check('a build you stopped with Esc holds nobody once you write again', timed('cargo build', 'T3', 'x11', **FULL) < 1)
+clear(); (data / 'turns/run-old').write_text(f'T9/\n{time.time() - 1000}')
+check('a build that was lost track of holds nobody', timed('cargo build', 'T3', 'x12', **FULL) < 1)
+clear(); (data / 'turns/wait-0000000001.000-1').write_text(''); os.utime(data / 'turns/wait-0000000001.000-1', (1, 1))
+check('nor does somebody who waited and is gone', timed('cargo build', 'T3', 'x13', **FULL) < 1)
+# three in a row: one at a time, in the order they came
+clear(); bash('before', 'cargo build', 'T1', 'y0'); order, going, most = [], 0, 0
+
+
+def queue(i):
+    global going, most
+    time.sleep(i * .5); bash('before', 'cargo build', f'Q{i}', f'y{i}', **FULL); going += 1; most = max(most, going)
+    order.append(i); time.sleep(.7); going -= 1; bash('after', 'cargo build', f'Q{i}', f'y{i}')
+
+
+lines = [threading.Thread(target=queue, args=(i,)) for i in (1, 2, 3)]
+for th in lines: th.start()
+time.sleep(2.5); bash('after', 'cargo build', 'T1', 'y0')
+for th in lines: th.join()
+check('first come, first served, one at a time', order == [1, 2, 3] and most == 1, (order, most))
+# your own build, seen in the list of programs
+MAC = '  1  0 10-01:02:03 /sbin/launchd\n 50 1 01:00:00 -zsh\n'
+mine = {'YARE_SAVER_PS': MAC + ' 60 50 00:12 /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild -scheme App build\n'}
+clear(); took = timed('cargo test', 'T1', 'z1', YARE_SAVER_TURN='1', **mine, **FULL)
+check('your own build in a terminal goes first', took > .9, took)
+check('... unless there is room for both', 0 <= timed('go build ./...', 'T2', 'z2', **{**mine, 'YARE_SAVER_IDLE': '1'}) < 4)
+for what, line in (("another Claude session's", ' 70 50 00:30 claude\n 71 70 00:02 /bin/zsh -c cargo test\n 72 71 00:02 cargo test\n'), ('one that runs for hours', ' 60 50 02:00:12 cargo test\n'), ('a watcher', ' 60 50 00:12 node /x/node_modules/.bin/tsc --watch\n'), ('an editor', ' 60 50 00:12 vim cargo build.md\n')):
+    clear(); check(f'not taken for your build: {what}', timed('go build ./...', 'T1', 'z3', YARE_SAVER_PS=MAC + line, **FULL) < 1)
+real = subprocess.run(['perl', '-e', 'my $f = shift; local @ARGV; open my $h, "<", $f; local $/; my $c = <$h>; my ($s) = $c =~ /(sub load \\{.*?\\n)/; my ($i) = $c =~ /(sub idle \\{.*?\\n\\}\\n)/s; delete $ENV{YARE_SAVER_IDLE}; eval "$s $i 1" or die $@; my $v = idle(); print defined $v ? $v : "unknown"', str(SAVER)], capture_output=True, encoding='utf-8')
+check('it can tell how busy this machine is', re.fullmatch(r'[01](\.\d+)?', real.stdout or '') is not None, real.stdout + real.stderr)
+clear(); (data / 'trust').mkdir(exist_ok=True)
 
 # tidy
 def tidied(command, out, **env):
@@ -418,7 +488,7 @@ before(log, tool='Read')
 rep = subprocess.run(['perl', SAVER, 'report'], capture_output=True, encoding='utf-8', env={**os.environ, 'CLAUDE_PLUGIN_DATA': str(data)}).stdout
 rows = [r.split('\t') for r in (data / 'saved.tsv').read_text().splitlines()]
 want = sum(int(r[2]) for r in rows if r[1] in ('short', 'skip', 'again', 'tidy')) - sum(int(r[2]) for r in rows if r[1] in ('undo', 'reread'))
-check('the report adds up', f'about {want // 4:,} tokens' in rep and '1 full log was read after all' in rep and 'run anyway (taken off the total)' in rep and 'an extra step each time' in rep, rep)
+check('the report adds up', f'about {want // 4:,} tokens' in rep and '1 full log was read after all' in rep and 'run anyway (taken off the total)' in rep and 'an extra step each time' in rep and 'waited for a turn' in rep, rep)
 check('an empty report says so', 'nothing saved yet' in subprocess.run(['perl', SAVER, 'report', '30'], capture_output=True, encoding='utf-8', env={**os.environ, 'CLAUDE_PLUGIN_DATA': str(tmp / 'none')}).stdout)
 for junk in ['', '{', '[]', 'null', '"test"', '{"tool_name":"Bash","tool_input":"npm test"}', '{"tool_name":"Bash","tool_input":{"command":["npm test"]},"tool_response":[]}', '{"tool_name":"Read","tool_input":{"file_path":"/no/yarn.lock"}}']:
     check(f'rubbish is ignored: {junk!r}', raw('before', junk) is None and raw('after', junk) is None)

@@ -5,7 +5,8 @@
 #   saver.pl keep          saves that note
 #   saver.pl compact       PreCompact: what must not get lost when Claude Code sums up a conversation
 #   saver.pl prompt        UserPromptSubmit: remembers when you last wrote, and tells you when the conversation has become long
-#   saver.pl before        PreToolUse: skips a repeated test run, shares one that is running, guards big files, notices changes
+#   saver.pl before        PreToolUse: skips a repeated test run, shares one that is running, lets heavy builds take turns,
+#                          guards big files, notices changes
 #   saver.pl after         PostToolUse for Bash: takes passing tests and progress lines out of build and test output, tidies the rest
 #   saver.pl failed        PostToolUseFailure for Bash: remembers that the tests failed on this code
 #   saver.pl report DAYS   what it saved, as text
@@ -24,6 +25,8 @@ use warnings;
 my $FRESH   = 30 * 60;         # a pass counts for this long
 my $FAILED  = 10 * 60;         # a failure for this long: a machine recovers sooner than code does
 my $WAIT    = $ENV{YARE_SAVER_WAIT} // 60;   # the longest to wait for the same tests in another session, in seconds
+my $TURN    = $ENV{YARE_SAVER_TURN} // 120;  # the longest a build waits for its turn, in seconds. Then it starts anyway
+my $ROOM    = 0.4;             # with this much of the processor idle there is room for one more
 my $KEEP    = 7 * 86400;       # full logs are deleted after this long
 my $MIN     = 3000;            # shorter output than this is left alone
 my $mode    = shift // '';
@@ -52,6 +55,7 @@ my $BUILD = qr/^(?:
 )(?=\s|$)/x;
 # somebody who asks for detail gets detail
 my $DETAIL  = qr/(?:^|\s)(?:-v{1,3}|-s|--nocapture|--verbose|--list\S*|--json|--help|-h|--version|--dry-run|--print\S*|--showConfig|--reporters?\S*|-showBuildSettings|-list)(?=\s|=|$)/;
+my $DETAIL_ONLY = qr/\s(?:--list\S*|--help|-h|--version|--dry-run|-showBuildSettings|-list)(?=\s|=|$)/;   # prints something and is done
 # writes files, never ends, or talks to something outside the repository
 my $NOREUSE = qr/--watch|(?:^|\s)-w\b|--fix|--write|(?:^|\s)-u\b|--update|--snapshot-update|--coverage|--cov\b|--ui\b|e2e|integration|smoke|live|staging|prod/i;
 
@@ -99,6 +103,19 @@ sub is_dull {
     $found = 2;
   }
   return $found;
+}
+# A build or a test run, which can fill the whole machine. Installs mostly wait for the network, and a watcher never ends.
+sub is_heavy {
+  my ($c) = @_;
+  $c =~ s/"[^"`]*"|'[^']*'/x/g;
+  return 0 if $c =~ /<</;
+  for my $s (split /&&|\|\||[|;&\n]/, $c) {
+    $s =~ s/^\s*(?:[A-Za-z_]\w*=\S*\s+)*//;
+    $s =~ s/\s+/ /g;
+    next if $s =~ /^(?:$RUN (?:ci|install|i|add)|yarn(?= -|$)|(?:python3? -m )?pip|uv (?:sync|pip)|poetry install|bundle install|composer|brew|sudo|apt|go mod|dotnet restore|pod|shellcheck)\b/;
+    return 1 if ($s =~ $CHECK || $s =~ $BUILD) && $s !~ $DETAIL_ONLY && $s !~ /--watch|\s-w\b|--ui\b/;
+  }
+  return 0;
 }
 # only looks at things: cannot change how a test ends
 sub only_looks {
@@ -328,6 +345,8 @@ sub guard {
 sub prompt { # nothing of what you wrote is kept, only when, and whether it sounds like "run it"
   my ($in) = @_;
   save(folder("$data/turn") . '/' . key($in->{session_id} // ''), time . ' ' . (($in->{prompt} // '') =~ /\b(?:re-?run|run|again|test|tests|testing|lint|check|checks|verify|try|retry|flak\w+)\b/i ? 1 : 0));
+  # you wrote, so nothing of this conversation is running in the foreground any more, even if you stopped it with Esc
+  for (glob_run("$data/turns")) { unlink $_ if ((split /\n/, load($_) // '')[0] // '') eq ($in->{session_id} // '') . '/' }
   sweep();
   # Everything said so far goes along with every request. Say so when a conversation gets long: once at each step, to you, not to Claude.
   my $f = $in->{transcript_path};
@@ -367,28 +386,152 @@ sub before {
     my $f = $2 =~ m{^(?:/|[A-Za-z]:)} ? $2 : "$cwd/$2";
     return if guard($in, $f, -s $f || 0);
   }
-  return if !on('skip_repeats') || $t->{run_in_background} || !is_check($c) || !trust($cwd, 'skip');
-  my $now = state_of($cwd, $c) // return;
+  return if $t->{run_in_background};
+  my $reuse = on('skip_repeats') && is_check($c) && trust($cwd, 'skip');
+  my $now = $reuse ? state_of($cwd, $c) : undef;
   my $k   = key($cwd, same($c));
-  return if known($in, $k, $now);
-  # The same tests, on the same code, are running in another session right now: wait for that result, not for a second run
-  my $fly = folder("$data/inflight") . "/$k";
-  if (my $f = load($fly)) {
-    my ($state, $start, $who) = split /\n/, $f;
-    if ($state eq $now && $who ne who($in) && time - $start < 600) {
-      my $end = time + $WAIT;
-      select undef, undef, undef, 0.3 while time < $end && (load($fly) // '') eq $f;
-      $now = state_of($cwd, $c) // return;
-      return if known($in, $k, $now);
+  my $fly = "$data/inflight/$k";
+  if (defined $now) {
+    return if known($in, $k, $now);
+    # The same tests, on the same code, are running in another session right now: wait for that result, not for a second run
+    if (my $f = load($fly)) {
+      my ($state, $start, $who) = split /\n/, $f;
+      if ($state eq $now && $who ne who($in) && time - $start < 600) {
+        my $end = time + $WAIT;
+        select undef, undef, undef, 0.3 while time < $end && (load($fly) // '') eq $f;
+        $now = state_of($cwd, $c);
+        return if defined $now && known($in, $k, $now);
+      }
     }
   }
+  if (on('take_turns') && is_heavy($c) && my_turn($in) && defined $now) {   # it waited: another session may have run the same tests by now
+    $now = state_of($cwd, $c);
+    if (defined $now && known($in, $k, $now)) { leave($in); return }
+  }
   # the state before the run: the result only counts if nothing changes while it runs
-  if ($in->{tool_use_id}) {
+  if (defined $now && $in->{tool_use_id}) {
     save(folder("$data/running") . '/' . key($in->{tool_use_id}), join "\n", $now, time);
+    folder("$data/inflight");
     save($fly, join "\n", $now, time, who($in), $in->{tool_use_id});
   }
   return;
 }
+
+# ---- taking turns ----
+#
+# Three builds at once each get a third of the processor, so all three are slow. In turns the first is done in a third of
+# the time and the last no later than before. That only holds while the machine is full, so a build waits only if
+#   - another session, another agent or you are building right now, and
+#   - the processor is busy, or memory is short.
+# It never waits longer than $TURN, never for its own session, and when it cannot tell, it starts.
+
+# How much of the processor was idle during the last second: 0 to 1, or nothing if this system will not say
+sub idle {
+  my ($stop) = @_;                                                 # says when there is no need to look any longer
+  return $ENV{YARE_SAVER_IDLE} if defined $ENV{YARE_SAVER_IDLE};   # for the tests
+  if (-r '/proc/stat') {                                           # Linux, and Git for Windows
+    my $look = sub { my ($l) = split /\n/, load('/proc/stat') // ''; my (undef, @n) = split ' ', $l // ''; my $all = 0; $all += $_ for @n[0 .. ($#n < 7 ? $#n : 7)]; return ($all, ($n[3] // 0) + ($n[4] // 0)) };
+    my ($a, $i) = $look->();
+    for (1 .. 8) { select undef, undef, undef, 0.125; return 1 if $stop && $stop->() }
+    my ($b, $j) = $look->();
+    return $b > $a ? ($j - $i) / ($b - $a) : undef;
+  }
+  return unless $^O eq 'darwin';
+  my @l = split /\n/, `/usr/sbin/iostat -n 0 -c 2 -w 1 2>/dev/null` // '';   # the second line of numbers is the last second
+  return @l >= 4 && $l[-1] =~ /^\s*(\d+)\s+(\d+)\s+(\d+)\s/ ? $3 / 100 : undef;
+}
+sub short_of_memory {
+  return 0 if defined $ENV{YARE_SAVER_IDLE};
+  if ($^O eq 'darwin') { return (`/usr/sbin/sysctl -n kern.memorystatus_vm_pressure_level 2>/dev/null` || 0) >= 2 }   # 1 is normal
+  my $m = load('/proc/meminfo') // return 0;
+  my ($all) = $m =~ /^MemTotal:\s+(\d+)/m;
+  my ($left) = $m =~ /^MemAvailable:\s+(\d+)/m;
+  return $all && defined $left && $left / $all < 0.08;
+}
+# A build that no Claude session with this plugin started: yours, in a terminal or an editor, or another agent's
+my $TOOL = qr{^(?:\S*/)?(?:
+    xcodebuild(?=\s).*\b(?:build|test|archive)\b | (?:cargo|swift|go)\s+(?:build|test|check|clippy|vet|nextest)\b | swift-(?:build|test)\b | rustc\s | ninja\b | cmake\s+--build
+  | (?:python[\d.]*\s+)?(?:-m\s+|\S*/)?pytest\b
+  | (?:node|bun)\s+(?:\S*/)?(?:jest|tsc|webpack|eslint|(?:next|vite|turbo|nx)(?:\.m?js)?\s+build|vitest(?:\.m?js)?\s+run)\b
+)}x;
+sub yours {
+  my $ps = $ENV{YARE_SAVER_PS} // ($^O =~ /^(?:msys|cygwin|MSWin32)$/ ? '' : `ps -axww -o pid= -o ppid= -o etime= -o args= 2>/dev/null`) // '';
+  my (%up, %args, @hit);
+  for (split /\n/, $ps) {
+    my ($pid, $ppid, $age, $args) = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*)/ or next;
+    ($up{$pid}, $args{$pid}) = ($ppid, $args);
+    # more than ten minutes, or a watcher: that is not a build you are waiting for
+    push @hit, $pid if $args =~ $TOOL && $args !~ /--?watch|\s-w\b|\sdev\b|--version|--help/ && $age =~ /^(?:0?\d:)?\d\d$/;
+  }
+  for my $pid (@hit) {
+    my ($p, $claude, $n) = ($pid, 0, 0);
+    while ($p && $p > 1 && $n++ < 40) { $claude = 1, last if ($args{$p} // '') =~ m{^(?:\S*/)?(?:claude(?:\.exe)?(?=\s|$)|(?:node|bun)\s+\S*claude)}; $p = $up{$p} }
+    return 1 unless $claude;
+  }
+  return 0;
+}
+sub leave { my ($in) = @_; unlink "$data/turns/run-" . key($in->{tool_use_id}) if defined $in->{tool_use_id}; return }
+# Comes back when this build may start. True if it had to wait.
+sub my_turn {
+  my ($in) = @_;
+  return 0 if !defined $in->{tool_use_id} || !trust('', 'turns');
+  require Time::HiRes;
+  my $dir    = folder("$data/turns");
+  my $began  = Time::HiRes::time();
+  my $ticket = sprintf 'wait-%015.3f-%d', $began, $$;
+  my $go     = 0;
+  my $waited = 0;
+  open my $door, '>>', "$data/turns.door" or return 0;
+  while (1) {
+    flock $door, 2;                                                # one at a time from here
+    my ($mine, $others, $newest, $first) = line_up($dir, $ticket, who($in));
+    my $now  = Time::HiRes::time();
+    my $late = $now - $began >= $TURN;
+    # when its own session is building already, that build may be waiting for this call
+    $go = 1 if $mine || $late || ($first && !$others && !yours());
+    if (!$go && $first && $now - $newest >= 2) {                   # a build needs a moment before it shows
+      flock $door, 8;
+      $go = roomy(sub { $others && !(line_up($dir, $ticket, who($in)))[1] });
+      flock $door, 2;
+      $go = 0 if $go && (line_up($dir, $ticket, who($in)))[2] > $now;   # somebody started while this one looked
+    }
+    if ($go) {
+      save("$dir/run-" . key($in->{tool_use_id}), join "\n", who($in), Time::HiRes::time());
+      unlink "$dir/$ticket";
+      flock $door, 8;
+      return 0 unless $waited;
+      note('turn', 0, sprintf '%.0f', Time::HiRes::time() - $began);
+      mark('', 'turns', $late ? 0 : 1);
+      return 1;
+    }
+    save("$dir/$ticket", '');                                      # still here
+    $waited = 1;
+    flock $door, 8;
+    select undef, undef, undef, 0.15;
+  }
+}
+# Who is building, and is anybody ahead of this ticket?
+sub line_up {
+  my ($dir, $ticket, $me) = @_;
+  my ($mine, $others, $newest, $first) = (0, 0, 0, 1);
+  opendir my $h, $dir or return (1, 0, 0, 1);
+  for my $f (readdir $h) {
+    if ($f =~ /^run-/) {
+      my ($who, $start) = split /\n/, load("$dir/$f") // '';
+      next unless defined $start;
+      if (time - $start > 900) { unlink "$dir/$f" }                # lost track of it
+      elsif ($who eq $me) { $mine = 1 }
+      else { $others++; $newest = $start if $start > $newest }
+    }
+    elsif ($f =~ /^wait-/ && $f lt $ticket) {
+      my $seen = (stat "$dir/$f")[9] // next;
+      if (time - $seen > 10) { unlink "$dir/$f" } else { $first = 0 }   # no sign for 10 seconds: gone
+    }
+  }
+  return ($mine, $others, $newest, $first);
+}
+sub glob_run { my ($d) = @_; opendir my $h, $d or return; return map { "$d/$_" } grep { /^run-/ } readdir $h }
+sub roomy { my $i = idle(@_); return 1 unless defined $i; return $i >= $ROOM && !short_of_memory() }
 sub who { return ($_[0]{session_id} // '') . '/' . ($_[0]{agent_id} // '') }   # subagents share the session's id
 # Answers for Claude when this command already ran on exactly this code
 sub known {
@@ -452,6 +595,7 @@ sub asked {
 
 sub after {
   my ($in) = @_;
+  leave($in);
   my $c = $in->{tool_input}{command} // return;
   my $r = $in->{tool_response};
   return if ref $r ne 'HASH' || $r->{interrupted} || $r->{isImage} || $in->{tool_input}{run_in_background} || $r->{backgroundTaskId};
@@ -519,6 +663,7 @@ sub after {
 }
 sub failed {
   my ($in) = @_;
+  leave($in);
   my $c = $in->{tool_input}{command} // return;
   my $e = $in->{error} // '';
   moved($in->{cwd}, $c) if defined $in->{cwd} && !only_looks($c);
@@ -535,7 +680,7 @@ sub sweep { # old files go, at most once an hour
   my $mark = "$data/swept";
   return if -e $mark && time - (stat _)[9] < 3600;
   save($mark, '');
-  for my $d (qw(logs trust passed failed running inflight told turn moved long)) {
+  for my $d (qw(logs trust passed failed running inflight told turn turns moved long)) {
     opendir my $h, "$data/$d" or next;
     for (readdir $h) { my $f = "$data/$d/$_"; unlink $f if -f $f && time - (stat _)[9] > ($d eq 'logs' || $d eq 'trust' ? $KEEP : 86400) }
   }
@@ -548,19 +693,19 @@ sub commas { my $n = reverse sprintf '%d', $_[0]; $n =~ s/(\d{3})(?=\d)/$1,/g; r
 sub plural { my ($n, $one, $many) = @_; return $n == 1 ? "1 $one" : commas($n) . " $many" }
 sub report {
   my $days = ($_[0] // '') =~ /^(\d{1,3})$/ && $1 > 0 ? $1 : 7;
-  my (%n, %ch, $secs);
-  $secs = 0;
+  my (%n, %ch, $secs, $wait);
+  $secs = $wait = 0;
   if (open my $h, '<', "$data/saved.tsv") {
     while (<$h>) {
       chomp;
       my ($t, $what, $c, $s) = split /\t/;
       next unless defined $s && $t =~ /^\d+$/ && $t > time - $days * 86400;
-      $n{$what}++; $ch{$what} += $c; $secs += $what eq 'undo' ? -$s : $s if $what =~ /^(?:skip|again|undo)$/;
+      $n{$what}++; $ch{$what} += $c; $secs += $what eq 'undo' ? -$s : $s if $what =~ /^(?:skip|again|undo)$/; $wait += $s if $what eq 'turn';
     }
   }
-  $_ //= 0 for @n{qw(short skip again tidy guard reread undo unguard)}, @ch{qw(short skip again tidy reread undo)};
+  $_ //= 0 for @n{qw(short skip again tidy guard reread undo unguard turn)}, @ch{qw(short skip again tidy reread undo)};
   my $span = $days == 1 ? 'Last 24 hours' : "Last $days days";
-  if (!grep { $_ } @n{qw(short skip again tidy guard)}) { print "$span: nothing saved yet. It works when a command prints a lot, or when the same tests run twice on the same code.\n"; return }
+  if (!grep { $_ } @n{qw(short skip again tidy guard turn)}) { print "$span: nothing saved yet. It works when a command prints a lot, or when the same tests run twice on the same code, or when two sessions build at once.\n"; return }
   my $chars = $ch{short} + $ch{skip} + $ch{again} + $ch{tidy} - $ch{reread} - $ch{undo};
   $chars = 0 if $chars < 0;
   $secs  = 0 if $secs < 0;
@@ -573,6 +718,7 @@ sub report {
   printf "- %s searched instead of read whole (not in the total)\n", plural($n{guard}, 'big file', 'big files') if $n{guard};
   printf "- %s read after all (taken off the total)\n", plural($n{reread}, 'full log was', 'full logs were') if $n{reread};
   printf "- %s run anyway (taken off the total)\n", plural($n{undo}, 'skipped test was', 'skipped tests were') if $n{undo};
+  printf "- %s a turn instead of competing for the processor, %s on average\n", plural($n{turn}, 'build waited for', 'builds waited for'), plural(int($wait / $n{turn} + 0.5), 'second', 'seconds') if $n{turn};
   my $around = $n{reread} + $n{undo} + $n{unguard};
   printf "- Claude went around it %s, which costs an extra step each time\n", plural($around, 'time', 'times') if $around;
   opendir my $d, "$data/trust"; my $off = $d ? grep { my $t = substr(load("$data/trust/$_") // '', -12); my $b = $t =~ tr/-//; $b >= 3 && $b * 3 >= length $t } readdir $d : 0;

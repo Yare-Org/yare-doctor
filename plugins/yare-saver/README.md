@@ -1,6 +1,6 @@
 # Yare Saver
 
-A Claude Code plugin that saves tokens and compute. In our test, Claude fixed the same 14 bugs with **40% fewer tokens** and 15% lower cost, and the work was as good.
+A Claude Code plugin that saves tokens and compute. In our tests, Claude fixed the same 14 bugs with **40% fewer tokens** and 15% lower cost, and the work was as good. And with three agents building, **your own build took 20 seconds instead of 37**.
 
 ```
 /plugin install yare-saver --marketplace Yare-Org/yare-doctor
@@ -25,6 +25,7 @@ Changing to a new topic? Just `/clear`. `/compact` also makes a conversation sho
 - **Leaves the noise out of build and test output.** Passing tests and progress lines go. Every other line stays, in order. The full log is on your disk for 7 days, and Claude knows where.
 - **Does not repeat test runs.** If the same tests, lint or type check passed in the last 30 minutes, or failed in the last 10, and nothing happened since that could change that, Claude gets that result instead of running them again.
 - **Shares a run between sessions.** If another session is running the same tests on the same code right now, it waits up to a minute for that result instead of starting a second run.
+- **Lets builds take turns.** When the processor is full or memory is short, Claude's next build or test run waits until yours, or another session's, is done. For at most two minutes, and never when there is room for both. [What that does](#your-build-first).
 - **Tidies other output.** JSON without its indentation, repeated lines folded, no progress bars or colour codes, lines over 2,000 characters cut (and kept on disk). The text of a file is never touched.
 - **Guards big files.** Claude is asked to search lockfiles, minified files, source maps, and logs or data files over 100 KB instead of reading them whole.
 - **Tells you when a conversation is expensive.** Once at 150,000, 300,000 and 600,000 tokens, and before you resume a big one that is no longer cached. Only you see it, so it adds no tokens.
@@ -61,20 +62,39 @@ A long test run gets much shorter too: `npm test` in expressjs/body-parser print
 
 `/yare-saver:saved` shows what the automatic part saved you, and takes off what Claude read or ran after all.
 
+## Your build first
+
+Three agents build, and so do you. We timed it on two real projects (ripgrep and esbuild, every build from scratch), four rounds each way:
+
+| | Without | With |
+|---|---|---|
+| Your build | 37.4 s | **19.5 s** |
+| An agent's build, with its wait | 39.5 s | 36.8 s |
+| Builds the agents finished | 24 | 24 |
+
+Your build doesn't ask the plugin anything: it sees it in the list of running programs, and holds back Claude's next one. A build that already runs is never paused.
+
+- That was a Linux machine with 4 cores that had nothing else to do. On a computer with more room, less waits and less is gained. We haven't timed it on a Mac yet.
+- When several agents start at the same moment and nobody else is waiting, most of them get their answer sooner, but the last one can be done a little later (9% in our test).
+- Only Claude Code sessions with this plugin wait. Codex and other agents don't, but their builds are noticed like yours. On Windows it only sees other Claude Code sessions.
+- Builds that Claude runs in the background don't wait.
+
+Try it on your computer: [compare_turns.py](https://github.com/Yare-Org/yare-doctor/blob/main/tests/compare_turns.py). It uses no tokens. This is one small part of what [Yare](https://meetyare.dev/?ref=plugin) is being built to do for all your agents.
+
 ## Commands
 
 | Command | What it does |
 |---|---|
 | `/yare-saver:fresh` | Writes a short note, so that you can `/clear` and carry on for less. |
 | `/yare-saver:usage` | Where your tokens went in the last 7 days: which tools, the biggest results, and what would help most. It reads the logs Claude Code keeps on your computer. |
-| `/yare-saver:saved` | How many tokens and test runs the plugin saved in the last 7 days. |
+| `/yare-saver:saved` | How many tokens and test runs the plugin saved in the last 7 days, and how often builds took turns. |
 | `/yare-saver:doctor` | What your coding agents are doing to this computer, with [yare-doctor](https://github.com/Yare-Org/yare-doctor). |
 
 Add a number to `usage` or `saved` for another number of days.
 
 ## Good to know
 
-- **Private.** It makes no network calls. Logs and results stay in the plugin's own folder. Of what you write to Claude it keeps only the time, and the note you ask for until the next conversation has read it.
+- **Private.** It makes no network calls. Logs and results stay in the plugin's own folder. It looks at the list of running programs to see whether you are building, and keeps none of it. Of what you write to Claude it keeps only the time, and the note you ask for until the next conversation has read it.
 - **Careful.** It never approves a command and never changes one. Repeats are only skipped inside a git repository.
 - **It cannot see everything.** Something you do outside Claude, such as changing a database by hand, can change a test without a file changing. Commands with `e2e`, `integration` or `staging` in them always run. You can turn each part off in the plugin's settings.
 - **Token counts are estimates**, at 4 characters for a token.

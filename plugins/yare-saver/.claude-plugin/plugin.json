@@ -1,13 +1,13 @@
 {
   "name": "yare-saver",
   "displayName": "Yare Saver",
-  "version": "0.3.0",
-  "description": "Saves tokens without hurting the work: carries long conversations over in a short note (40% fewer tokens in our test), leaves passing tests out of what Claude reads, and does not repeat test runs on unchanged code.",
+  "version": "0.4.0",
+  "description": "Saves tokens without hurting the work: carries long conversations over in a short note (40% fewer tokens in our test), leaves passing tests out of what Claude reads, does not repeat test runs on unchanged code, and lets your builds go first when the computer is full.",
   "author": { "name": "Yare", "url": "https://meetyare.dev/?ref=plugin" },
   "homepage": "https://meetyare.dev/?ref=plugin",
   "repository": "https://github.com/Yare-Org/yare-doctor",
   "license": "MIT",
-  "keywords": ["tokens", "usage", "tests", "builds", "parallel agents"],
+  "keywords": ["tokens", "usage", "tests", "builds", "parallel agents", "cpu"],
   "userConfig": {
     "shorten": {
       "type": "boolean",
@@ -19,6 +19,12 @@
       "type": "boolean",
       "title": "Skip repeated tests",
       "description": "Do not run the same tests, lint or type check again when they passed in the last 30 minutes, or failed in the last 10, and nothing happened since that could change the result. If another session is running them right now, wait up to a minute for its result.",
+      "default": true
+    },
+    "take_turns": {
+      "type": "boolean",
+      "title": "Let builds take turns",
+      "description": "When the processor is full or memory is short, a build or test run waits until your own build or another session's is done, for at most 2 minutes. With room to spare, nothing waits.",
       "default": true
     },
     "tidy": {
