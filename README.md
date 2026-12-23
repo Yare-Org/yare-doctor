@@ -60,7 +60,7 @@ bash yare-doctor.sh
 
 It knows more than 70 agents, including Claude Code, Codex, Antigravity, Gemini CLI, OpenCode, Cursor's agent, Copilot, Amp, Aider, Pi, Droid, Goose and Kiro (`yare-doctor --rules` lists them all). It also points out programs that behave like a coding agent but are not on the list. If yours is missing, run `YARE_DOCTOR_AGENTS=name yare-doctor`, and please send the output of `yare-doctor capture` in an issue.
 
-## Claude Code plugin: spend fewer tokens
+## Claude Code plugin: fewer tokens, and your build goes first
 
 In Claude Code:
 
@@ -69,7 +69,7 @@ In Claude Code:
 /plugin install yare-saver@yare
 ```
 
-When a conversation gets long and expensive, it lets Claude carry on from a short note: 40% fewer tokens for the same work in our test. It also leaves passing tests and progress lines out of what Claude reads, and nothing else. When the same tests just ran and nothing changed, they don't run again, even from another session. `/yare-saver:usage` shows where your tokens went, and `/yare-saver:saved` what the plugin saved. [How it works, what we measured, and what it leaves alone](plugins/yare-saver/README.md).
+When a conversation gets long and expensive, it lets Claude carry on from a short note: 40% fewer tokens for the same work in our test. It also leaves passing tests and progress lines out of what Claude reads, and nothing else. When the computer is full, Claude's next build waits for yours: with three agents building, ours took 18 seconds instead of 36. When the same tests just ran and nothing changed, they don't run again, even from another session. `/yare-saver:usage` shows where your tokens went, and `/yare-saver:saved` what the plugin saved. [How it works, what we measured, and what it leaves alone](plugins/yare-saver/README.md).
 
 ## What it does not do
 

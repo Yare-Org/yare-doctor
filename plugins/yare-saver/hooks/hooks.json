@@ -30,7 +30,7 @@
           {
             "type": "command",
             "command": "command -v perl >/dev/null 2>&1 || exit 0; perl \"${CLAUDE_PLUGIN_ROOT}/scripts/saver.pl\" before",
-            "timeout": 90
+            "timeout": 240
           }
         ]
       }
